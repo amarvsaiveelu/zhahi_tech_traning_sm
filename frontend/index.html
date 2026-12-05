@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/logo.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Zhahi Tech Training — AI-Powered Training Institute Management System" />
+    <title>Zhahi Tech Training</title>
+    <!-- Suppress third-party browser extension noise (e.g. MetaMask contentscript ObjectMultiplex) -->
+    <script>
+      (function () {
+        const isNoise = (arg) => {
+          if (!arg) return false;
+          try {
+            const str = typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+            return (
+              str.includes('ObjectMultiplex') ||
+              str.includes('app-init-liveness') ||
+              str.includes('background-liveness') ||
+              str.includes('MaxListenersExceededWarning') ||
+              str.includes('contentscript') ||
+              str.includes('Could not establish connection. Receiving end does not exist')
+            );
+          } catch (_) {
+            return false;
+          }
+        };
+
+        const originalWarn = console.warn;
+        console.warn = function (...args) {
+          if (args.some(isNoise)) return;
+          originalWarn.apply(console, args);
+        };
+
+        const originalError = console.error;
+        console.error = function (...args) {
+          if (args.some(isNoise)) return;
+          originalError.apply(console, args);
+        };
+
+        window.addEventListener('error', function (e) {
+          if ((e.filename && e.filename.includes('contentscript')) || isNoise(e.message)) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (e) {
+          const reason = e.reason ? (e.reason.message || String(e.reason)) : '';
+          if (isNoise(reason)) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+          }
+        }, true);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

@@ -1,0 +1,20 @@
+INFO:     127.0.0.1:54874 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "POST /api/v1/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/fees/summary HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/fees/pending HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/staff-attendance/today HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/leaves/pending HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/students/by-status/Current HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/students/?skip=0&limit=5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/courses/ HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/batches/ HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/attendances/ HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54876 - "GET /api/v1/schedules/00000000-0000-0000-0000-000000000000 HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54876 - "GET /api/v1/ai/context HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "GET /api/v1/ai/quick-actions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60963 - "POST /api/v1/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60963 - "GET /api/v1/staff-attendance/today HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60963 - "GET /api/v1/batches/ HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60963 - "GET /api/v1/schedules/77febd42-83c8-4a1e-8463-fc8a6b0e3927 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52757 - "POST /api/v1/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52757 - "GET /api/v1/ai/context HTTP/1.1" 200 OK
