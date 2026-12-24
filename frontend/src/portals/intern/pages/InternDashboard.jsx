@@ -61,31 +61,40 @@ const InternDashboard = () => {
 
     return (
         <div className="space-y-6 max-w-7xl mx-auto">
-            {/* 1. Welcome Header Banner - Navy Blue Theme */}
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#0B192C] via-[#1E293B] to-[#0B192C] p-6 sm:p-8 text-white shadow-xl shadow-slate-950/20">
+            {/* 1. Welcome Header Banner - Official R&D Internship Navy Theme */}
+            <div
+                className="relative overflow-hidden rounded-2xl p-6 sm:p-8 text-white shadow-lg border border-[#1E3A5F]"
+                style={{ background: 'linear-gradient(135deg, #071426 0%, #0B1F3A 60%, #13315C 100%)' }}
+            >
+                <div
+                    className="absolute inset-0 opacity-[0.04]"
+                    style={{
+                        backgroundImage:
+                            'linear-gradient(to right, #94A3B8 1px, transparent 1px), linear-gradient(to bottom, #94A3B8 1px, transparent 1px)',
+                        backgroundSize: '36px 36px',
+                    }}
+                />
                 <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
                     <div className="flex items-center gap-4 sm:gap-6">
-                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-tr from-blue-500 to-indigo-500 p-1 flex-shrink-0 shadow-lg">
-                            <div className="w-full h-full bg-slate-950 rounded-xl flex items-center justify-center text-3xl font-bold text-blue-300">
-                                {intern.name?.[0] || 'I'}
-                            </div>
+                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400/45 flex-shrink-0 shadow-lg flex items-center justify-center text-3xl font-extrabold text-emerald-300">
+                            {intern.name?.[0] || 'I'}
                         </div>
                         <div>
-                            <div className="flex items-center gap-2 mb-1">
-                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                            <div className="flex items-center gap-2 mb-1.5">
+                                <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 font-mono">
                                     {intern.intern_id}
                                 </span>
-                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300">
+                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/20 text-blue-200 border border-blue-400/25">
                                     {intern.status || 'Active'}
                                 </span>
                             </div>
                             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
                                 Welcome, {intern.name}!
                             </h1>
-                            <p className="text-slate-300 text-xs sm:text-sm mt-0.5">
-                                {intern.program} • Mentor: <span className="font-semibold text-white">{intern.mentor}</span> ({intern.mentor_role})
+                            <p className="text-slate-300 text-xs sm:text-sm mt-1">
+                                {intern.program} &bull; Mentor: <span className="font-semibold text-white">{intern.mentor}</span> ({intern.mentor_role})
                             </p>
-                            <p className="text-[11px] text-blue-300 mt-1 flex items-center gap-1.5">
+                            <p className="text-[11px] text-amber-300 mt-1 flex items-center gap-1.5">
                                 <Calendar className="w-3.5 h-3.5" />
                                 <span>{intern.start_date} to {intern.end_date} ({intern.duration})</span>
                             </p>

@@ -19,6 +19,15 @@ class Settings(BaseSettings):
     ADMIN_BOOTSTRAP_PASSWORD: str = "change-this-in-production"
     GEMINI_API_KEY: str | None = None
 
+    # SMTP Email Config
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "Zhahi Tech Training"
+    SMTP_USE_TLS: bool = True
+
     @property
     def cors_origins(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]

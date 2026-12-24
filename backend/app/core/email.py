@@ -92,3 +92,18 @@ def send_real_time_email(
         "skipped": skipped,
         "failed": failed,
     }
+
+
+def send_realtime_email(
+    to_email: str,
+    subject: str,
+    body: str,
+    html_body: Optional[str] = None,
+) -> dict:
+    """Single-recipient convenience wrapper around send_real_time_email."""
+    return send_real_time_email(
+        recipients=[{"name": "", "email": to_email}],
+        subject=subject,
+        body=body,
+        html_body=html_body,
+    )

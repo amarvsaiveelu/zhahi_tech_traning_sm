@@ -4,6 +4,7 @@ import api from '../../../services/api';
 const InternProfile = () => {
     const [profile, setProfile] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [imgError, setImgError] = useState(false);
 
     useEffect(() => {
         const fetchProfile = async () => {
@@ -26,9 +27,18 @@ const InternProfile = () => {
         <div className="max-w-4xl mx-auto space-y-6">
             <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200/80 shadow-xs">
                 <div className="flex flex-col sm:flex-row items-center gap-6 pb-6 border-b border-slate-100">
-                    <div className="w-24 h-24 rounded-3xl bg-indigo-600 text-white flex items-center justify-center text-4xl font-extrabold shadow-lg shadow-indigo-600/30">
-                        {profile.name?.[0] || 'I'}
-                    </div>
+                    {profile.photo_url && !imgError ? (
+                        <img
+                            src={profile.photo_url}
+                            alt={profile.name}
+                            onError={() => setImgError(true)}
+                            className="w-24 h-24 rounded-3xl object-cover shadow-lg shadow-indigo-600/20 border-2 border-indigo-100"
+                        />
+                    ) : (
+                        <div className="w-24 h-24 rounded-3xl bg-indigo-600 text-white flex items-center justify-center text-4xl font-extrabold shadow-lg shadow-indigo-600/30">
+                            {profile.name?.[0] || 'I'}
+                        </div>
+                    )}
                     <div className="text-center sm:text-left">
                         <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1">
                             <h2 className="text-2xl font-bold text-slate-900">{profile.name}</h2>

@@ -5,6 +5,7 @@ backend/**/__pycache__/
 
 # Application data and secrets
 backend/*.db
+backend/DB_datas.txt
 .env
 .env.*
 !.env.example

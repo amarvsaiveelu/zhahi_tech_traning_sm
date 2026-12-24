@@ -40,11 +40,20 @@ def login_access_token(
     }
 
 @router.get("/me", response_model=schemas.User)
-def read_current_user(current_user: models.User = Depends(get_current_user)):
+def read_current_user(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     """
     Get current user.
     """
-    return current_user
+    from app.modules.admissions.models import get_admission_photo_url
+
+    user_data = schemas.User.model_validate(current_user)
+    user_data.photo_url = get_admission_photo_url(
+        db, user_id=current_user.id, email=current_user.email
+    )
+    return user_data
 
 @router.post("/users", response_model=schemas.User)
 def create_user(

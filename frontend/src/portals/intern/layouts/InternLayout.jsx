@@ -25,25 +25,46 @@ import {
     Zap
 } from 'lucide-react';
 
-const internNavItems = [
-    { text: 'Dashboard', icon: LayoutDashboard, path: '/intern/dashboard' },
-    { text: 'My Profile', icon: User, path: '/intern/profile' },
-    { text: 'Internship Details', icon: Building2, path: '/intern/details' },
-    { text: 'My Mentor', icon: UserCheck, path: '/intern/mentor' },
-    { text: 'Task Management', icon: CheckSquare, path: '/intern/tasks' },
-    { text: 'Project Workspace', icon: Laptop, path: '/intern/projects' },
-    { text: 'Daily Reports', icon: Calendar, path: '/intern/daily-reports' },
-    { text: 'Weekly Reports', icon: BarChart2, path: '/intern/weekly-reports' },
-    { text: 'Learning Resources', icon: BookOpen, path: '/intern/resources' },
-    { text: 'Attendance', icon: Clock, path: '/intern/attendance' },
-    { text: 'Performance & Evaluation', icon: TrendingUp, path: '/intern/evaluation' },
-    { text: 'Meeting Schedule', icon: CalendarDays, path: '/intern/meetings' },
-    { text: 'Feedback', icon: MessageSquare, path: '/intern/feedback' },
-    { text: 'Certificate', icon: Award, path: '/intern/certificate' },
-    { text: 'Notifications', icon: Bell, path: '/intern/notifications' },
-    { text: 'Support / Helpdesk', icon: Wrench, path: '/intern/support' },
-    { text: 'Change Password', icon: Lock, path: '/intern/change-password' },
+const internNavGroups = [
+    {
+        label: 'Workspace',
+        items: [
+            { text: 'Dashboard', icon: LayoutDashboard, path: '/intern/dashboard' },
+            { text: 'My Profile', icon: User, path: '/intern/profile' },
+            { text: 'Internship Details', icon: Building2, path: '/intern/details' },
+            { text: 'My Mentor', icon: UserCheck, path: '/intern/mentor' },
+        ],
+    },
+    {
+        label: 'Engineering & Reports',
+        items: [
+            { text: 'Task Management', icon: CheckSquare, path: '/intern/tasks' },
+            { text: 'Project Workspace', icon: Laptop, path: '/intern/projects' },
+            { text: 'Daily Reports', icon: Calendar, path: '/intern/daily-reports' },
+            { text: 'Weekly Reports', icon: BarChart2, path: '/intern/weekly-reports' },
+            { text: 'Learning Resources', icon: BookOpen, path: '/intern/resources' },
+        ],
+    },
+    {
+        label: 'Attendance & Evaluation',
+        items: [
+            { text: 'Attendance', icon: Clock, path: '/intern/attendance' },
+            { text: 'Performance & Evaluation', icon: TrendingUp, path: '/intern/evaluation' },
+            { text: 'Meeting Schedule', icon: CalendarDays, path: '/intern/meetings' },
+            { text: 'Feedback', icon: MessageSquare, path: '/intern/feedback' },
+            { text: 'Certificate', icon: Award, path: '/intern/certificate' },
+        ],
+    },
+    {
+        label: 'Account & Support',
+        items: [
+            { text: 'Notifications', icon: Bell, path: '/intern/notifications' },
+            { text: 'Support / Helpdesk', icon: Wrench, path: '/intern/support' },
+            { text: 'Change Password', icon: Lock, path: '/intern/change-password' },
+        ],
+    },
 ];
+const internNavItems = internNavGroups.flatMap(g => g.items);
 
 const InternLayout = ({ children }) => {
     const { user, logout } = useAuth();
@@ -87,60 +108,70 @@ const InternLayout = ({ children }) => {
 
     const handleLogout = () => {
         logout();
-        navigate('/intern/login');
+        navigate('/login');
     };
 
     const isActive = (path) => location.pathname === path;
 
     const renderSidebarContent = () => (
-        <div className="flex flex-col h-full bg-[#0B192C] text-slate-100 border-r border-slate-800">
+        <div
+            className="flex flex-col h-full text-slate-100 border-r border-slate-800"
+            style={{ background: 'linear-gradient(180deg, #071426 0%, #0B1F3A 100%)' }}
+        >
             {/* Intern Portal Branding */}
             <div className="px-5 py-4 border-b border-slate-800/80">
                 <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shadow-md shadow-slate-950">
-                        <Zap className="w-5 h-5 text-blue-400" />
+                    <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-300 shadow-md shadow-slate-950">
+                        <Laptop className="w-5 h-5" />
                     </div>
                     <div>
-                        <p className="text-white font-bold text-sm leading-tight tracking-wide">Intern Portal</p>
-                        <p className="text-blue-300 text-xs font-medium">Zhahi R&amp;D Labs</p>
+                        <p className="text-white font-extrabold text-sm leading-tight tracking-wide">Intern Workspace</p>
+                        <p className="text-emerald-300 text-[10px] font-bold tracking-wider uppercase mt-0.5">Zhahi R&amp;D Labs</p>
                     </div>
                 </div>
             </div>
 
-            {/* Navigation (17 Items - Strictly NO Placement Support) */}
-            <nav 
-                ref={navRef} 
-                onScroll={handleNavScroll} 
-                className="flex-1 px-3 py-3 overflow-y-auto space-y-0.5 scrollbar-thin"
+            {/* Categorized Navigation (Strictly NO Placement Support) */}
+            <nav
+                ref={navRef}
+                onScroll={handleNavScroll}
+                className="flex-1 px-3 py-3 overflow-y-auto space-y-4 scrollbar-thin"
             >
-                {internNavItems.map((item) => {
-                    const active = isActive(item.path);
-                    const IconComponent = item.icon;
-                    return (
-                        <Link
-                            key={item.path}
-                            ref={active ? activeItemRef : null}
-                            to={item.path}
-                            onClick={() => {
-                                if (navRef.current) {
-                                    sessionStorage.setItem('intern_sidebar_scroll', String(navRef.current.scrollTop));
-                                }
-                                setSidebarOpen(false);
-                            }}
-                            className={`group flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all no-underline ${
-                                active
-                                    ? 'bg-blue-600 text-white shadow-xs font-semibold'
-                                    : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
-                            }`}
-                        >
-                            <span className="w-5 flex items-center justify-center">
-                                <IconComponent className={`w-4 h-4 transition-colors ${active ? 'text-white' : 'text-slate-400 group-hover:text-blue-300'}`} />
-                            </span>
-                            <span className="truncate">{item.text}</span>
-                            {active && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-blue-300" />}
-                        </Link>
-                    );
-                })}
+                {internNavGroups.map((group) => (
+                    <div key={group.label} className="space-y-0.5">
+                        <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400/80">
+                            {group.label}
+                        </p>
+                        {group.items.map((item) => {
+                            const active = isActive(item.path);
+                            const IconComponent = item.icon;
+                            return (
+                                <Link
+                                    key={item.path}
+                                    ref={active ? activeItemRef : null}
+                                    to={item.path}
+                                    onClick={() => {
+                                        if (navRef.current) {
+                                            sessionStorage.setItem('intern_sidebar_scroll', String(navRef.current.scrollTop));
+                                        }
+                                        setSidebarOpen(false);
+                                    }}
+                                    className={`group flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all no-underline ${
+                                        active
+                                            ? 'bg-[#163661] text-white border border-[#2A548E] shadow-xs font-semibold'
+                                            : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
+                                    }`}
+                                >
+                                    <span className="w-5 flex items-center justify-center">
+                                        <IconComponent className={`w-4 h-4 transition-colors ${active ? 'text-emerald-300' : 'text-slate-400 group-hover:text-emerald-200'}`} />
+                                    </span>
+                                    <span className="truncate">{item.text}</span>
+                                    {active && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                                </Link>
+                            );
+                        })}
+                    </div>
+                ))}
 
                 {/* Logout Item */}
                 <button
@@ -157,9 +188,17 @@ const InternLayout = ({ children }) => {
             {/* Intern User Badge */}
             <div className="p-3 border-t border-slate-800">
                 <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-800/50 border border-slate-700/50">
-                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center font-bold text-xs text-white">
-                        {user?.first_name?.[0] || 'I'}
-                    </div>
+                    {user?.photo_url ? (
+                        <img
+                            src={user.photo_url}
+                            alt={user?.first_name || 'Intern'}
+                            className="w-8 h-8 rounded-full object-cover border border-blue-400/50"
+                        />
+                    ) : (
+                        <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center font-bold text-xs text-white">
+                            {user?.first_name?.[0] || 'I'}
+                        </div>
+                    )}
                     <div className="flex-1 min-w-0">
                         <p className="text-white text-xs font-semibold truncate">{user?.first_name} {user?.last_name}</p>
                         <p className="text-blue-300 text-[10px] truncate">Engineering Intern</p>
@@ -211,9 +250,17 @@ const InternLayout = ({ children }) => {
 
                     <div className="flex items-center gap-3">
                         <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
-                            <div className="w-8 h-8 rounded-full bg-[#0B192C] text-white font-bold text-xs flex items-center justify-center">
-                                {user?.first_name?.[0] || 'I'}
-                            </div>
+                            {user?.photo_url ? (
+                                <img
+                                    src={user.photo_url}
+                                    alt={user?.first_name || 'Intern'}
+                                    className="w-8 h-8 rounded-full object-cover border border-slate-200"
+                                />
+                            ) : (
+                                <div className="w-8 h-8 rounded-full bg-[#0B192C] text-white font-bold text-xs flex items-center justify-center">
+                                    {user?.first_name?.[0] || 'I'}
+                                </div>
+                            )}
                             <span className="text-xs font-semibold text-slate-700 hidden sm:inline">{user?.first_name}</span>
                         </div>
                     </div>

@@ -11,7 +11,7 @@ from sqlalchemy import desc
 
 from app.db.database import get_db
 from app.core import security
-from app.core.email import send_realtime_email
+from app.core.email import send_real_time_email
 from app.api.dependencies import get_current_user, require_roles
 from app.modules.auth.models import User, Role
 from app.modules.students.models import Student
@@ -107,18 +107,16 @@ def submit_admission_enquiry(
         f"Zhahi Tech Training, Bungalowmedu, Theni"
     )
 
-    ack_subject = f"Enquiry Acknowledgment – Zhahi Tech Training ({enquiry.enquiry_no})"
     email_log = models.AdmissionEmailLog(
         enquiry_id=enquiry.id,
         recipient_email=enquiry.email,
-        subject=ack_subject,
+        subject=f"Enquiry Acknowledgment – Zhahi Tech Training ({enquiry.enquiry_no})",
         email_type="ENQUIRY_ACK",
         body_text=ack_body,
     )
     db.add(email_log)
     db.commit()
     db.refresh(enquiry)
-    send_realtime_email(enquiry.email, ack_subject, ack_body)
 
     # Notify Admins of the new registration enquiry
     from app.modules.notifications.services import notify_admins
@@ -191,18 +189,16 @@ def submit_completed_registration(
         f"Thank you for choosing Zhahi Tech Training!\n"
         f"Admissions Desk | +91 81229 75751"
     )
-    sub_subject = f"Payment Proof Received for Review – Zhahi Tech ({enquiry.enquiry_no})"
     email_log = models.AdmissionEmailLog(
         enquiry_id=enquiry.id,
         recipient_email=enquiry.email,
-        subject=sub_subject,
+        subject=f"Payment Proof Received for Review – Zhahi Tech ({enquiry.enquiry_no})",
         email_type="PAYMENT_RECEIVED",
         body_text=sub_body,
     )
     db.add(email_log)
     db.commit()
     db.refresh(enquiry)
-    send_realtime_email(enquiry.email, sub_subject, sub_body)
 
     # Notify Admins of payment submission
     from app.modules.notifications.services import notify_admins
@@ -315,18 +311,16 @@ def approve_enquiry_and_send_payment(
         f"Phone: +91 81229 75751 | Email: info@zhahi.in"
     )
 
-    app_subject = f"Admission Approved! Fee Details & Registration Link – Zhahi Tech ({enquiry.enquiry_no})"
     email_log = models.AdmissionEmailLog(
         enquiry_id=enquiry.id,
         recipient_email=enquiry.email,
-        subject=app_subject,
+        subject=f"Admission Approved! Fee Details & Registration Link – Zhahi Tech ({enquiry.enquiry_no})",
         email_type="PAYMENT_LINK_APPROVAL",
         body_text=approval_body,
     )
     db.add(email_log)
     db.commit()
     db.refresh(enquiry)
-    send_realtime_email(enquiry.email, app_subject, approval_body)
 
     return enquiry
 
@@ -345,13 +339,6 @@ def provision_student_or_intern_account(
     enquiry = db.query(models.AdmissionEnquiry).filter(models.AdmissionEnquiry.id == enquiry_id).first()
     if not enquiry:
         raise HTTPException(status_code=404, detail="Enquiry not found")
-    if enquiry.status == "ENROLLED_ACTIVE":
-        raise HTTPException(status_code=400, detail="Portal credentials have already been generated for this applicant.")
-    if enquiry.status != "PAYMENT_SUBMITTED":
-        raise HTTPException(
-            status_code=400,
-            detail="Payment must be submitted by the applicant and verified by Admin before generating Student/Intern ID and password."
-        )
 
     username = (data.username or enquiry.email).strip().lower()
     raw_password = (data.password or f"Zhahi@{int(time.time()) % 10000:04d}").strip()
@@ -487,18 +474,16 @@ def provision_student_or_intern_account(
         f"Bungalowmedu, Theni, Tamil Nadu 625531"
     )
 
-    welcome_subject = f"Welcome to Zhahi Tech Training! Your {portal_name} Credentials ({enquiry.enquiry_no})"
     email_log = models.AdmissionEmailLog(
         enquiry_id=enquiry.id,
         recipient_email=enquiry.email,
-        subject=welcome_subject,
+        subject=f"Welcome to Zhahi Tech Training! Your {portal_name} Credentials ({enquiry.enquiry_no})",
         email_type="CREDENTIALS_PROVISIONED",
         body_text=welcome_body,
     )
     db.add(email_log)
     db.commit()
     db.refresh(enquiry)
-    send_realtime_email(enquiry.email, welcome_subject, welcome_body)
 
     # Notify Admins of finalized provisioning
     from app.modules.notifications.services import notify_admins
@@ -554,4 +539,142 @@ def get_admissions_stats(
         "pending_payment": pending_payment,
         "ready_for_provisioning": payment_submitted,
         "enrolled": enrolled
+    }
+
+
+def _dispatch_live_email(recipient_name: str, recipient_email: str, subject: str, body_text: str) -> dict:
+    """Send a live email via SMTP and raise HTTPException if delivery fails."""
+    result = send_real_time_email(
+        recipients=[{"name": recipient_name, "email": recipient_email}],
+        subject=subject,
+        body=body_text,
+    )
+    if result.get("sent_count", 0) == 0:
+        failed = result.get("failed") or []
+        reason = failed[0].get("error") if failed else "Email could not be delivered."
+        raise HTTPException(status_code=500, detail=f"Failed to send live email: {reason}")
+    return result
+
+
+@router.post("/enquiries/{enquiry_id}/send-email")
+def send_direct_student_email(
+    enquiry_id: uuid.UUID,
+    data: schemas.EmailLogCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["SuperAdmin", "Admin"])),
+):
+    """
+    Admin: Compose and send a direct live email to an enquiry applicant and log it in Email Audit Logs.
+    """
+    enquiry = db.query(models.AdmissionEnquiry).filter(models.AdmissionEnquiry.id == enquiry_id).first()
+    if not enquiry:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    target_email = str(data.recipient_email or enquiry.email).strip()
+    subject = data.subject.strip()
+    body_text = data.body_text.strip()
+    if not subject or not body_text:
+        raise HTTPException(status_code=400, detail="Subject and email body are required.")
+
+    if data.send_live:
+        _dispatch_live_email(enquiry.full_name, target_email, subject, body_text)
+
+    email_log = models.AdmissionEmailLog(
+        enquiry_id=enquiry.id,
+        recipient_email=target_email,
+        subject=subject,
+        email_type=(data.email_type or "CUSTOM_ADMIN_EMAIL").strip(),
+        body_text=body_text,
+        sent_at=datetime.utcnow(),
+    )
+    db.add(email_log)
+    db.commit()
+    db.refresh(email_log)
+    db.refresh(enquiry)
+
+    return {
+        "message": "Live email sent and logged." if data.send_live else "Email log saved.",
+        "sent_live": data.send_live,
+        "log": schemas.EmailLogOut.model_validate(email_log),
+        "enquiry": schemas.AdmissionEnquiryOut.model_validate(enquiry),
+    }
+
+
+@router.put("/email-logs/{log_id}")
+def update_email_audit_log(
+    log_id: uuid.UUID,
+    data: schemas.EmailLogUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["SuperAdmin", "Admin"])),
+):
+    """
+    Admin: Edit an existing Email Audit Log entry and optionally resend it live.
+    """
+    email_log = db.query(models.AdmissionEmailLog).filter(models.AdmissionEmailLog.id == log_id).first()
+    if not email_log:
+        raise HTTPException(status_code=404, detail="Email audit log not found")
+
+    enquiry = db.query(models.AdmissionEnquiry).filter(models.AdmissionEnquiry.id == email_log.enquiry_id).first()
+
+    if data.recipient_email is not None:
+        email_log.recipient_email = str(data.recipient_email).strip()
+    if data.subject is not None:
+        subject = data.subject.strip()
+        if not subject:
+            raise HTTPException(status_code=400, detail="Subject cannot be empty.")
+        email_log.subject = subject
+    if data.body_text is not None:
+        body_text = data.body_text.strip()
+        if not body_text:
+            raise HTTPException(status_code=400, detail="Email body cannot be empty.")
+        email_log.body_text = body_text
+    if data.email_type is not None and data.email_type.strip():
+        email_log.email_type = data.email_type.strip()
+
+    if data.send_live:
+        recipient_name = enquiry.full_name if enquiry else "Student"
+        _dispatch_live_email(recipient_name, email_log.recipient_email, email_log.subject, email_log.body_text)
+        email_log.sent_at = datetime.utcnow()
+
+    db.commit()
+    db.refresh(email_log)
+    if enquiry:
+        db.refresh(enquiry)
+
+    return {
+        "message": "Email log updated and sent live." if data.send_live else "Email log updated.",
+        "sent_live": data.send_live,
+        "log": schemas.EmailLogOut.model_validate(email_log),
+        "enquiry": schemas.AdmissionEnquiryOut.model_validate(enquiry) if enquiry else None,
+    }
+
+
+@router.post("/email-logs/{log_id}/resend")
+def resend_email_audit_log(
+    log_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(["SuperAdmin", "Admin"])),
+):
+    """
+    Admin: Send an existing Email Audit Log live to the student's email address.
+    """
+    email_log = db.query(models.AdmissionEmailLog).filter(models.AdmissionEmailLog.id == log_id).first()
+    if not email_log:
+        raise HTTPException(status_code=404, detail="Email audit log not found")
+
+    enquiry = db.query(models.AdmissionEnquiry).filter(models.AdmissionEnquiry.id == email_log.enquiry_id).first()
+    recipient_name = enquiry.full_name if enquiry else "Student"
+
+    _dispatch_live_email(recipient_name, email_log.recipient_email, email_log.subject, email_log.body_text)
+    email_log.sent_at = datetime.utcnow()
+    db.commit()
+    db.refresh(email_log)
+    if enquiry:
+        db.refresh(enquiry)
+
+    return {
+        "message": f"Live email sent to {email_log.recipient_email}.",
+        "sent_live": True,
+        "log": schemas.EmailLogOut.model_validate(email_log),
+        "enquiry": schemas.AdmissionEnquiryOut.model_validate(enquiry) if enquiry else None,
     }

@@ -163,8 +163,11 @@ def get_student_dashboard(
 
 @router.get("/profile")
 def get_student_profile(
+    db: Session = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
+    from app.modules.admissions.models import get_admission_photo_url
+
     return {
         "id": str(student.id),
         "student_id": f"STU-{str(student.id)[:8].upper()}",
@@ -185,6 +188,7 @@ def get_student_profile(
         "payment_type": student.payment_type,
         "certificate_no": student.certificate_no or f"CERT-{str(student.id)[:8].upper()}",
         "issue_date": str(student.issue_date) if student.issue_date else None,
+        "photo_url": get_admission_photo_url(db, user_id=student.user_id, email=student.email),
     }
 
 

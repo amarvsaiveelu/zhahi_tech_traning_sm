@@ -193,6 +193,33 @@ def upload_staff_image(
     return {"profile_image": db_staff.profile_image}
 
 
+@router.delete("/{id}/profile-image")
+def remove_staff_image(
+    *,
+    db: Session = Depends(get_db),
+    id: str,
+    current_user: User = Depends(require_permissions(["*"]))
+):
+    db_staff = services.get_staff(db, staff_id=id)
+    if not db_staff:
+        raise HTTPException(status_code=404, detail="Staff not found")
+
+    if db_staff.profile_image:
+        filename = os.path.basename(db_staff.profile_image)
+        filepath = os.path.join(UPLOAD_DIR, filename)
+        if os.path.isfile(filepath):
+            try:
+                os.remove(filepath)
+            except OSError:
+                pass
+        db_staff.profile_image = None
+        db.add(db_staff)
+        db.commit()
+        db.refresh(db_staff)
+
+    return {"profile_image": None, "message": "Profile photo removed"}
+
+
 @router.delete("/{id}")
 def delete_staff(
     *,

@@ -183,9 +183,9 @@ const TESTIMONIALS = [
 ];
 
 const PARTNER_LOGOS = [
-    { name: 'TCS', logo: 'https://zhahi.in/wp-content/uploads/2024/03/tcs.jpg' },
-    { name: 'Kyle Tech', logo: 'https://zhahi.in/wp-content/uploads/2024/03/kyle-logo.png' },
-    { name: 'InkyAnklite', logo: 'https://zhahi.in/wp-content/uploads/2024/03/INKYANKLITE.png' }
+    { name: 'TCS', tag: 'Enterprise IT', accent: 'from-blue-600 to-indigo-700' },
+    { name: 'Kyle Tech', tag: 'Software Solutions', accent: 'from-emerald-600 to-teal-700' },
+    { name: 'InkyAnklite', tag: 'Digital & Product', accent: 'from-violet-600 to-purple-700' }
 ];
 
 const LandingPage = () => {
@@ -395,13 +395,13 @@ const LandingPage = () => {
 
 
     return (
-        <div className="min-h-screen overflow-x-hidden bg-[#F8FAFC] text-slate-800 font-sans selection:bg-blue-600 selection:text-white">
+        <div className="min-h-screen bg-[#F8FAFC] text-slate-800 font-sans selection:bg-blue-600 selection:text-white">
             {/* Top Navigation Bar */}
-            <header className="sticky top-0 z-40 bg-[#0B192C]/95 backdrop-blur-md border-b border-slate-800 transition-all">
+            <header className="sticky top-0 z-40 bg-[#071426]/95 backdrop-blur-md border-b border-slate-800/90 transition-all">
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
                     {/* Brand Logo & Name */}
                     <Link to="/" className="flex items-center gap-3 no-underline group">
-                        <div className="bg-white px-2.5 py-1.5 rounded-xl shadow-md border border-slate-700/60 flex items-center justify-center transition group-hover:shadow-blue-500/20">
+                        <div className="bg-white px-2.5 py-1.5 rounded-xl shadow-md border border-slate-700/60 flex items-center justify-center transition group-hover:shadow-amber-500/20">
                             <img
                                 src="/zhahi-logo.png"
                                 onError={(e) => { e.currentTarget.src = 'https://zhahi.in/wp-content/uploads/2024/03/ZHAHI-final-LOGO-1.png'; }}
@@ -410,33 +410,32 @@ const LandingPage = () => {
                             />
                         </div>
                         <div className="hidden sm:block">
-                            <span className="text-white font-extrabold text-base tracking-tight leading-none block group-hover:text-blue-400 transition">
+                            <span className="text-white font-extrabold text-base tracking-wide leading-none block group-hover:text-amber-300 transition">
                                 Zhahi Tech Training
                             </span>
-                            <span className="text-blue-300 text-xs font-medium tracking-wide">
+                            <span className="text-amber-400 text-[11px] font-semibold tracking-wider uppercase mt-0.5 block">
                                 Zhahi Info Tech &bull; Theni
                             </span>
                         </div>
                     </Link>
 
                     {/* Nav Links */}
-                    <nav className="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-300">
-                        <a href="#programs" className="hover:text-white transition">Programs</a>
-                        <a href="#internships" className="hover:text-white transition">Internships</a>
-                        <a href="#placements" className="hover:text-white transition">Placements</a>
-                        <a href="#campus" className="hover:text-white transition">Campus Life</a>
-                        <a href="#contact" className="hover:text-white transition">Contact</a>
+                    <nav className="hidden md:flex items-center gap-7 text-xs font-semibold text-slate-300">
+                        <a href="#programs" className="hover:text-amber-300 transition">Programs</a>
+                        <a href="#internships" className="hover:text-amber-300 transition">Internships</a>
+                        <a href="#placements" className="hover:text-amber-300 transition">Placements</a>
+                        <a href="#campus" className="hover:text-amber-300 transition">Campus Life</a>
+                        <a href="#contact" className="hover:text-amber-300 transition">Contact</a>
                     </nav>
 
                     {/* Portal Switcher & CTA */}
                     <div className="flex items-center gap-2.5">
-                        {/* Only show Student / Intern portals if registered and logged in */}
                         {user && user.role?.name === 'Student' && (
                             <Link
                                 to="/student/dashboard"
-                                className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/30 transition flex items-center gap-1.5 no-underline"
+                                className="px-3 py-2 rounded-xl bg-[#163661] hover:bg-[#1E477E] text-white text-xs font-bold border border-[#2A548E] transition flex items-center gap-1.5 no-underline"
                             >
-                                <GraduationCap className="w-3.5 h-3.5" />
+                                <GraduationCap className="w-3.5 h-3.5 text-amber-300" />
                                 <span>Student Portal</span>
                             </Link>
                         )}
@@ -444,7 +443,7 @@ const LandingPage = () => {
                         {user && user.role?.name === 'Intern' && (
                             <Link
                                 to="/intern/dashboard"
-                                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md shadow-emerald-600/30 transition flex items-center gap-1.5 no-underline"
+                                className="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold border border-emerald-500/40 transition flex items-center gap-1.5 no-underline"
                             >
                                 <Laptop className="w-3.5 h-3.5" />
                                 <span>Intern Portal</span>
@@ -454,9 +453,9 @@ const LandingPage = () => {
                         {user && user.role?.name === 'HR' && (
                             <Link
                                 to="/hr/placements"
-                                className="px-3 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-md shadow-purple-600/30 transition flex items-center gap-1.5 no-underline"
+                                className="px-3 py-2 rounded-xl bg-[#163661] hover:bg-[#1E477E] text-white text-xs font-bold border border-[#2A548E] transition flex items-center gap-1.5 no-underline"
                             >
-                                <Briefcase className="w-3.5 h-3.5" />
+                                <Briefcase className="w-3.5 h-3.5 text-amber-300" />
                                 <span>HR Portal</span>
                             </Link>
                         )}
@@ -466,53 +465,64 @@ const LandingPage = () => {
                                 to="/dashboard"
                                 className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold border border-slate-700 transition flex items-center gap-1.5 no-underline"
                             >
-                                <Building2 className="w-3.5 h-3.5 text-blue-400" />
+                                <Building2 className="w-3.5 h-3.5 text-amber-300" />
                                 <span>Console</span>
                             </Link>
                         )}
 
-                        {/* Sign In Icon Button - Navigates directly to Login page */}
+                        {/* Portal Login Button */}
                         <Link
                             to="/login"
-                            title={user ? `Signed in as ${user.name || user.email || 'User'}` : "Sign In to Portal"}
-                            aria-label="Sign In"
-                            className="p-2.5 rounded-xl text-slate-200 bg-slate-800 hover:bg-blue-600 hover:text-white border border-slate-700 transition-all shadow-sm flex items-center justify-center cursor-pointer group"
+                            title={user ? `Signed in as ${user.name || user.email || 'User'}` : "Sign In to Campus Portal"}
+                            aria-label="Portal Login"
+                            className="px-3 py-2 rounded-xl text-slate-200 bg-slate-800/90 hover:bg-slate-700 hover:text-white border border-slate-700 transition-all text-xs font-semibold flex items-center gap-1.5 no-underline"
                         >
-                            <LogIn className="w-4 h-4 transition-transform group-hover:scale-110" />
+                            <LogIn className="w-3.5 h-3.5 text-amber-300" />
+                            <span className="hidden sm:inline">Portal Login</span>
                         </Link>
 
                         <button
                             onClick={() => handleOpenEnquiry()}
-                            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/30 transition flex items-center gap-1.5 cursor-pointer"
+                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071426] text-xs font-extrabold shadow-md shadow-amber-500/20 transition flex items-center gap-1.5 cursor-pointer"
                         >
-                            <Sparkles className="w-3.5 h-3.5" />
+                            <GraduationCap className="w-3.5 h-3.5" />
                             <span>Enquire Now</span>
                         </button>
                     </div>
                 </div>
             </header>
 
-            {/* HERO SECTION: High Impact SaaS & Academy Visuals */}
-            <section className="relative overflow-hidden bg-gradient-to-b from-[#0B192C] via-[#0F223D] to-[#0B192C] text-white pt-16 pb-24 lg:pt-20 lg:pb-32">
-                <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(37,99,235,0.15),transparent_40%)]" />
-                
+            {/* HERO SECTION: Official Institute & Career Academy */}
+            <section
+                className="relative overflow-hidden text-white pt-14 pb-24 lg:pt-20 lg:pb-28 border-b border-slate-800 bg-cover bg-center bg-no-repeat"
+                style={{ backgroundImage: "url('/hero-bg.jpg')" }}
+            >
+                {/* Directional Navy Readability Overlay (keeps left text crisp while showing globe/tech graphic on right) */}
+                <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                        background:
+                            'linear-gradient(95deg, rgba(7, 20, 38, 0.90) 0%, rgba(11, 31, 58, 0.76) 52%, rgba(11, 31, 58, 0.30) 100%)',
+                    }}
+                />
+
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
                         <div className="lg:col-span-7 space-y-6 text-center lg:text-left">
-                            <Reveal direction="down" delay={50} className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-950/80 border border-blue-500/30 text-blue-300 text-xs font-semibold">
-                                <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                                <span>Premier IT &amp; AI Training Institute in Theni with Placement Support</span>
+                            <Reveal direction="down" delay={50} className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-xs font-bold tracking-wide">
+                                <Award className="w-3.5 h-3.5 text-amber-400" />
+                                <span>Premier Technology Training Institute in Theni &bull; Placement Support</span>
                             </Reveal>
 
                             <Reveal direction="up" delay={150} as="h1" className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.1] text-white">
                                 Boost Up Your Career Through{' '}
-                                <span className="bg-gradient-to-r from-blue-400 to-indigo-300 bg-clip-text text-transparent">
+                                <span className="bg-gradient-to-r from-amber-300 via-amber-200 to-sky-300 bg-clip-text text-transparent">
                                     Enlightening Tech Education
                                 </span>
                             </Reveal>
 
                             <Reveal direction="up" delay={250} as="p" className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto lg:mx-0 leading-relaxed font-normal">
-                                Empowering students and aspiring engineers with hands-on corporate project training, industry-recognized certificates, and dedicated HR placement assistance across MERN Stack, AI/ML, UI/UX, and Data Analytics.
+                                Empowering students and aspiring engineers with hands-on corporate project training, industry-recognized certificates, and dedicated HR placement assistance across Full Stack, Data Science, UI/UX, and Cloud Engineering.
                             </Reveal>
 
                             {/* Key Value Prop Pills */}
@@ -527,7 +537,7 @@ const LandingPage = () => {
                                 </div>
                                 <div className="flex items-center gap-1.5">
                                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                                    <span>Industry Mentorship</span>
+                                    <span>Faculty &amp; Industry Mentorship</span>
                                 </div>
                             </Reveal>
 
@@ -535,7 +545,7 @@ const LandingPage = () => {
                             <Reveal direction="up" delay={450} className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3.5 pt-4">
                                 <button
                                     onClick={() => handleOpenEnquiry()}
-                                    className="w-full sm:w-auto px-7 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition flex items-center justify-center gap-2 cursor-pointer"
+                                    className="w-full sm:w-auto px-7 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071426] font-extrabold text-xs shadow-lg shadow-amber-500/20 transition flex items-center justify-center gap-2 cursor-pointer"
                                 >
                                     <span>Book Free Counseling / Admission</span>
                                     <ArrowRight className="w-4 h-4" />
@@ -544,7 +554,7 @@ const LandingPage = () => {
                                     href="#programs"
                                     className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-xs border border-white/20 transition flex items-center justify-center gap-2 no-underline"
                                 >
-                                    <BookOpen className="w-4 h-4 text-blue-300" />
+                                    <BookOpen className="w-4 h-4 text-amber-300" />
                                     <span>Explore Trending Courses</span>
                                 </a>
                             </Reveal>
@@ -552,32 +562,31 @@ const LandingPage = () => {
                             {/* Contact Hotline Quick Bar */}
                             <Reveal direction="up" delay={550} className="pt-6 border-t border-slate-800/80 flex flex-wrap items-center justify-center lg:justify-start gap-6 text-xs text-slate-400">
                                 <div className="flex items-center gap-2">
-                                    <Phone className="w-3.5 h-3.5 text-blue-400" />
-                                    <span>Admissions: <b>+91 81228 11818</b></span>
+                                    <Phone className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Admissions: <b className="text-slate-200">+91 81228 11818</b></span>
                                 </div>
                                 <div className="flex items-center gap-2">
-                                    <MapPin className="w-3.5 h-3.5 text-blue-400" />
+                                    <MapPin className="w-3.5 h-3.5 text-amber-400" />
                                     <span>Campus: Bungalowmedu, Theni, Tamil Nadu</span>
                                 </div>
                             </Reveal>
                         </div>
 
-                        {/* Hero Graphic / Interactive Card */}
+                        {/* Hero Interactive Academic Card (Glassmorphism) */}
                         <div className="lg:col-span-5 relative flex justify-center">
-                            <Reveal direction="right" delay={250} className="relative w-full max-w-md">
-                                <div className="absolute -inset-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-3xl blur-lg opacity-30" />
-                                <div className="relative bg-[#0F223D] border border-slate-700 rounded-3xl p-6 shadow-2xl space-y-5">
-                                    <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+                            <Reveal direction="right" delay={250} className="relative w-full max-w-md group">
+                                <div className="relative bg-[#071426]/45 backdrop-blur-xl border border-white/25 ring-1 ring-inset ring-white/15 group-hover:border-amber-300/50 rounded-2xl p-6 shadow-[0_20px_50px_rgba(7,20,38,0.45)] space-y-5 transition-all duration-300 group-hover:-translate-y-1">
+                                    <div className="flex items-center justify-between border-b border-white/15 pb-4">
                                         <div className="flex items-center gap-3">
-                                            <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400">
+                                            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/35 flex items-center justify-center text-amber-300">
                                                 <GraduationCap className="w-5 h-5" />
                                             </div>
                                             <div>
                                                 <h3 className="font-bold text-sm text-white">Zhahi Academic Hub</h3>
-                                                <p className="text-[11px] text-slate-400">Next Cohort Admissions Open</p>
+                                                <p className="text-[11px] text-slate-200">2026 Cohort Admissions Open</p>
                                             </div>
                                         </div>
-                                        <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                        <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/25 text-emerald-200 border border-emerald-400/35 backdrop-blur-sm">
                                             Active
                                         </span>
                                     </div>
@@ -585,28 +594,30 @@ const LandingPage = () => {
                                     <img
                                         src="https://zhahi.in/wp-content/uploads/2024/03/Programming-amico.png"
                                         alt="Programming Education"
+                                        fetchPriority="high"
+                                        decoding="async"
                                         className="w-full h-48 object-contain my-2 filter drop-shadow-md"
                                     />
 
                                     {/* Quick Snapshot Metrics */}
-                                    <div className="grid grid-cols-3 gap-2 p-3 bg-slate-900/60 rounded-xl border border-slate-800 text-center">
+                                    <div className="grid grid-cols-3 gap-2 p-3 bg-white/10 backdrop-blur-md rounded-xl border border-white/20 text-center">
                                         <div>
-                                            <p className="text-lg font-bold text-white">500+</p>
-                                            <p className="text-[10px] text-slate-400 font-medium">Trained</p>
+                                            <p className="text-lg font-extrabold text-white">500+</p>
+                                            <p className="text-[10px] text-slate-200 font-medium">Trained</p>
                                         </div>
-                                        <div className="border-x border-slate-800">
-                                            <p className="text-lg font-bold text-blue-400">95%</p>
-                                            <p className="text-[10px] text-slate-400 font-medium">Placement</p>
+                                        <div className="border-x border-white/15">
+                                            <p className="text-lg font-extrabold text-amber-300">95%</p>
+                                            <p className="text-[10px] text-slate-200 font-medium">Placement</p>
                                         </div>
                                         <div>
-                                            <p className="text-lg font-bold text-emerald-400">45+</p>
-                                            <p className="text-[10px] text-slate-400 font-medium">Partners</p>
+                                            <p className="text-lg font-extrabold text-emerald-300">45+</p>
+                                            <p className="text-[10px] text-slate-200 font-medium">Partners</p>
                                         </div>
                                     </div>
 
                                     <button
-                                        onClick={() => handleOpenEnquiry('MERN Stack Web Development with AI')}
-                                        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
+                                        onClick={() => handleOpenEnquiry('MERN Stack Web Development')}
+                                        className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071426] font-extrabold text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
                                     >
                                         <Send className="w-3.5 h-3.5" />
                                         <span>Apply for Next Cohort</span>
@@ -622,55 +633,55 @@ const LandingPage = () => {
             <section className="py-16 bg-white border-b border-slate-200">
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                     <Reveal className="text-center max-w-2xl mx-auto mb-12">
-                        <span className="text-xs font-bold uppercase tracking-wider text-blue-700 bg-blue-50 px-3 py-1 rounded-full border border-blue-200">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#0B1F3A] bg-amber-50 px-3 py-1 rounded-full border border-amber-200">
                             Our Key Pillars
                         </span>
-                        <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 mt-2">
+                        <h2 className="text-2xl sm:text-3xl font-extrabold text-[#0B1F3A] mt-2.5 tracking-tight">
                             Comprehensive Career Guidance &amp; Training Services
                         </h2>
-                        <p className="text-xs text-slate-500 mt-1">
+                        <p className="text-xs text-slate-500 mt-1.5">
                             Designed to meet demanding software corporate expectations with live real-time experience
                         </p>
                     </Reveal>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-                        <Reveal direction="scale" delay={100} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-blue-400 hover:shadow-lg transition-all group">
-                            <div className="w-12 h-12 rounded-xl bg-blue-100 flex items-center justify-center text-blue-800 mb-4 group-hover:bg-blue-600 group-hover:text-white transition">
+                        <Reveal direction="scale" delay={100} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#0B1F3A]/40 hover:shadow-lg hover:-translate-y-1 transition-all group">
+                            <div className="w-12 h-12 rounded-xl bg-[#0B1F3A] flex items-center justify-center text-amber-300 mb-4 group-hover:scale-105 transition">
                                 <Code2 className="w-6 h-6" />
                             </div>
-                            <h3 className="font-bold text-base text-slate-900 mb-1">Job Oriented Training</h3>
+                            <h3 className="font-bold text-base text-[#0B1F3A] mb-1">Job Oriented Training</h3>
                             <p className="text-xs text-slate-600 leading-relaxed">
-                                Complete technology training from basics to full stack development with real codebases and capstones.
+                                Complete technology training from fundamentals to full stack development with real codebases and capstones.
                             </p>
                         </Reveal>
 
-                        <Reveal direction="scale" delay={200} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-blue-400 hover:shadow-lg transition-all group">
-                            <div className="w-12 h-12 rounded-xl bg-indigo-100 flex items-center justify-center text-indigo-800 mb-4 group-hover:bg-indigo-600 group-hover:text-white transition">
+                        <Reveal direction="scale" delay={200} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#0B1F3A]/40 hover:shadow-lg hover:-translate-y-1 transition-all group">
+                            <div className="w-12 h-12 rounded-xl bg-[#0B1F3A] flex items-center justify-center text-amber-300 mb-4 group-hover:scale-105 transition">
                                 <Building2 className="w-6 h-6" />
                             </div>
-                            <h3 className="font-bold text-base text-slate-900 mb-1">Corporate In-Plant Training</h3>
+                            <h3 className="font-bold text-base text-[#0B1F3A] mb-1">Corporate In-Plant Training</h3>
                             <p className="text-xs text-slate-600 leading-relaxed">
                                 Industrial exposure programs conducted directly for colleges and emerging IT engineers.
                             </p>
                         </Reveal>
 
-                        <Reveal direction="scale" delay={300} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-blue-400 hover:shadow-lg transition-all group">
-                            <div className="w-12 h-12 rounded-xl bg-purple-100 flex items-center justify-center text-purple-800 mb-4 group-hover:bg-purple-600 group-hover:text-white transition">
+                        <Reveal direction="scale" delay={300} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#0B1F3A]/40 hover:shadow-lg hover:-translate-y-1 transition-all group">
+                            <div className="w-12 h-12 rounded-xl bg-[#0B1F3A] flex items-center justify-center text-amber-300 mb-4 group-hover:scale-105 transition">
                                 <Briefcase className="w-6 h-6" />
                             </div>
-                            <h3 className="font-bold text-base text-slate-900 mb-1">Placement Support Cell</h3>
+                            <h3 className="font-bold text-base text-[#0B1F3A] mb-1">Placement Support Cell</h3>
                             <p className="text-xs text-slate-600 leading-relaxed">
                                 Dedicated HR drives, resume review workshops, aptitude tests, and direct corporate interview calls.
                             </p>
                         </Reveal>
 
-                        <Reveal direction="scale" delay={400} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-blue-400 hover:shadow-lg transition-all group">
-                            <div className="w-12 h-12 rounded-xl bg-emerald-100 flex items-center justify-center text-emerald-800 mb-4 group-hover:bg-emerald-600 group-hover:text-white transition">
+                        <Reveal direction="scale" delay={400} className="p-6 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#0B1F3A]/40 hover:shadow-lg hover:-translate-y-1 transition-all group">
+                            <div className="w-12 h-12 rounded-xl bg-[#0B1F3A] flex items-center justify-center text-amber-300 mb-4 group-hover:scale-105 transition">
                                 <Laptop className="w-6 h-6" />
                             </div>
-                            <h3 className="font-bold text-base text-slate-900 mb-1">Engineering Internships</h3>
+                            <h3 className="font-bold text-base text-[#0B1F3A] mb-1">Engineering Internships</h3>
                             <p className="text-xs text-slate-600 leading-relaxed">
-                                Sprint-based engineering workspaces with sprint boards, code PR reviews, and lab certificates.
+                                Sprint-based engineering workspaces with task boards, code PR reviews, and lab certificates.
                             </p>
                         </Reveal>
                     </div>
@@ -711,6 +722,8 @@ const LandingPage = () => {
                                     src="/campus/workstations.jpg"
                                     onError={(e) => { e.currentTarget.src = 'https://images.unsplash.com/photo-1531482615713-2afd69097998?auto=format&fit=crop&w=800&q=80'; }}
                                     alt="High-Speed Development Workstations"
+                                    loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                                 />
                                 <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent pointer-events-none" />
@@ -728,10 +741,10 @@ const LandingPage = () => {
                                         Interactive Classroom Training
                                     </h3>
                                     <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-                                        High-performance development machines configured with React, Node.js, Python, MongoDB, and AI copilots for deep real-time coding sessions.
+                                        High-performance development machines configured with React, Node.js, Python, MongoDB, and modern developer tooling for deep real-time coding sessions.
                                     </p>
                                     <div className="flex flex-wrap gap-1.5 mt-4">
-                                        {['Multi-Monitor Setups', 'Gigabit Fiber', 'Modern IDEs & Copilot'].map((tag, idx) => (
+                                        {['Multi-Monitor Setups', 'Gigabit Fiber', 'Modern IDEs & Git'].map((tag, idx) => (
                                             <span key={idx} className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-100">
                                                 {tag}
                                             </span>
@@ -755,6 +768,8 @@ const LandingPage = () => {
                                     src="/campus/collaboration_lab.jpg"
                                     onError={(e) => { e.currentTarget.src = 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=800&q=80'; }}
                                     alt="Collaborative Project Pods"
+                                    loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                                 />
                                 <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent pointer-events-none" />
@@ -799,6 +814,8 @@ const LandingPage = () => {
                                     src="/campus/mentorship_lab.jpg"
                                     onError={(e) => { e.currentTarget.src = 'https://images.unsplash.com/photo-1531545514256-b1400bc00f31?auto=format&fit=crop&w=800&q=80'; }}
                                     alt="Personalized Mentorship"
+                                    loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                                 />
                                 <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent pointer-events-none" />
@@ -850,7 +867,7 @@ const LandingPage = () => {
                             Industry-Aligned Career Courses
                         </h2>
                         <p className="text-xs text-slate-500 mt-1">
-                            Updated for 2026 demands with modern tools, AI copilots, and end-to-end project deployment
+                            Updated for 2026 industry standards with modern frameworks, cloud deployment, and hands-on capstone projects
                         </p>
                     </Reveal>
 
@@ -1005,10 +1022,16 @@ const LandingPage = () => {
                     </Reveal>
 
                     {/* Partner logos */}
-                    <Reveal delay={150} className="flex flex-wrap items-center justify-center gap-8 py-4">
+                    <Reveal delay={150} className="flex flex-wrap items-center justify-center gap-6 py-4">
                         {PARTNER_LOGOS.map((p, idx) => (
-                            <div key={idx} className="p-4 bg-white rounded-2xl border border-slate-200/90 flex items-center justify-center w-40 h-20 shadow-xs hover:shadow-md hover:scale-105 transition-all">
-                                <img src={p.logo} alt={p.name} className="max-h-12 max-w-full object-contain" />
+                            <div key={idx} className="px-5 py-3.5 bg-white rounded-2xl border border-slate-200/90 flex items-center gap-3 min-w-[180px] shadow-xs hover:shadow-md hover:scale-105 transition-all">
+                                <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${p.accent} text-white font-extrabold text-sm flex items-center justify-center shrink-0 shadow-xs`}>
+                                    {p.name.slice(0, 2).toUpperCase()}
+                                </div>
+                                <div>
+                                    <p className="text-sm font-extrabold text-slate-900 leading-tight">{p.name}</p>
+                                    <p className="text-[10px] font-medium text-slate-500">{p.tag}</p>
+                                </div>
                             </div>
                         ))}
                     </Reveal>
@@ -1146,7 +1169,7 @@ const LandingPage = () => {
                                     )}
                                 </div>
 
-                                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center sm:justify-end gap-2.5">
+                                <div className="flex items-center justify-end gap-3">
                                     <FormButton
                                         type="button"
                                         variant="secondary"
@@ -1164,9 +1187,9 @@ const LandingPage = () => {
                                 </div>
                             </form>
                         ) : (
-                            <form onSubmit={handleEnquirySubmit} className="p-4 sm:p-6 space-y-5 text-xs">
+                            <form onSubmit={handleEnquirySubmit} className="p-6 space-y-5 text-xs">
                                 {/* Registration Form Banner */}
-                                <div className="bg-gradient-to-br from-[#0B192C] via-[#13294B] to-indigo-950 rounded-2xl p-4 sm:p-5 text-white shadow-md flex flex-wrap items-center justify-between gap-3">
+                                <div className="bg-gradient-to-br from-[#0B192C] via-[#13294B] to-indigo-950 rounded-2xl p-4 sm:p-5 text-white shadow-md flex items-center justify-between gap-3">
                                     <div className="flex items-center gap-3">
                                         <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-white border border-white/20 ${
                                             applicantType === 'COUNSELING'
@@ -1228,7 +1251,7 @@ const LandingPage = () => {
                                                 hasIcon
                                                 value={fullName}
                                                 onChange={(e) => setFullName(e.target.value)}
-                                                placeholder="e.g. Student Name"
+                                                placeholder="e.g. Pugazhenthi Gopal"
                                             />
                                         </FormField>
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1239,7 +1262,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={phone}
                                                     onChange={(e) => setPhone(e.target.value)}
-                                                    placeholder="+91 XXXXX XXXXX"
+                                                    placeholder="+91 81228 11818"
                                                 />
                                             </FormField>
                                             <FormField label="Email Address" required icon={Mail}>
@@ -1249,7 +1272,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={email}
                                                     onChange={(e) => setEmail(e.target.value)}
-                                                    placeholder="email@example.com"
+                                                    placeholder="name@example.com"
                                                 />
                                             </FormField>
                                         </div>
@@ -1271,7 +1294,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={fullName}
                                                     onChange={(e) => setFullName(e.target.value)}
-                                                    placeholder="e.g. Student Name"
+                                                    placeholder="e.g. Pugazhenthi Gopal"
                                                 />
                                             </FormField>
                                             <FormField label="Email Address" required icon={Mail}>
@@ -1294,7 +1317,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={phone}
                                                     onChange={(e) => setPhone(e.target.value)}
-                                                    placeholder="+91 XXXXX XXXXX"
+                                                    placeholder="+91 81228 11818"
                                                 />
                                             </FormField>
                                             <FormField label="Select Course" required icon={GraduationCap}>
@@ -1321,7 +1344,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={college}
                                                     onChange={(e) => setCollege(e.target.value)}
-                                                    placeholder="e.g. College Name"
+                                                    placeholder="e.g. CPA College / Anna Univ"
                                                 />
                                             </FormField>
                                             <FormField label="Degree & Year of Passing" icon={Award}>
@@ -1330,7 +1353,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={degree}
                                                     onChange={(e) => setDegree(e.target.value)}
-                                                    placeholder="e.g. B.E CSE / B.Sc / BCA / Other Deg"
+                                                    placeholder="e.g. B.E CSE / B.Sc / BCA (2025)"
                                                 />
                                             </FormField>
                                         </div>
@@ -1427,7 +1450,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={department}
                                                     onChange={(e) => setDepartment(e.target.value)}
-                                                    placeholder="e.g. B.E CSE / BCA / MCA / Other"
+                                                    placeholder="e.g. B.E CSE / BCA / MCA"
                                                 />
                                             </FormField>
                                             <FormField label="College / School Name" required icon={Building2}>
@@ -1437,7 +1460,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={college}
                                                     onChange={(e) => setCollege(e.target.value)}
-                                                    placeholder="e.g. College Name"
+                                                    placeholder="e.g. CPA College / Anna Univ"
                                                 />
                                             </FormField>
                                         </div>
@@ -1449,7 +1472,7 @@ const LandingPage = () => {
                                                 hasIcon
                                                 value={phone}
                                                 onChange={(e) => setPhone(e.target.value)}
-                                                placeholder="+91 XXXXX XXXXX"
+                                                placeholder="+91 81228 11818"
                                             />
                                         </FormField>
 
@@ -1504,7 +1527,6 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={startDate}
                                                     onChange={(e) => setStartDate(e.target.value)}
-                                                     placeholder="e.g. Start Date "
                                                 />
                                             </FormField>
                                             <FormField label="Course End Month" required icon={Clock}>
@@ -1514,7 +1536,7 @@ const LandingPage = () => {
                                                     hasIcon
                                                     value={endMonth}
                                                     onChange={(e) => setEndMonth(e.target.value)}
-                                                    placeholder="e.g. End Date "
+                                                    placeholder="e.g. August 2026"
                                                 />
                                             </FormField>
                                         </div>
@@ -1603,7 +1625,7 @@ const LandingPage = () => {
                             )}
 
                             {/* Actions */}
-                            <div className="pt-2 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
+                            <div className="pt-2 flex items-center justify-between gap-3">
                                 <FormButton
                                     type="button"
                                     variant="secondary"
@@ -1615,7 +1637,7 @@ const LandingPage = () => {
                                 >
                                     Go Back
                                 </FormButton>
-                                <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5">
+                                <div className="flex items-center gap-2.5">
                                     <FormButton
                                         type="button"
                                         variant="secondary"

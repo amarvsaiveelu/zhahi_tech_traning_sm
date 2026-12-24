@@ -36,7 +36,7 @@ class UserInDBBase(UserBase):
 
 # Additional properties to return via API
 class User(UserInDBBase):
-    pass
+    photo_url: Optional[str] = None
 
 # Token schemas
 class Token(BaseModel):

@@ -75,3 +75,38 @@ class AdmissionEmailLog(Base):
     sent_at = Column(DateTime, default=datetime.utcnow)
 
     enquiry = relationship("AdmissionEnquiry", back_populates="email_logs")
+
+
+def get_admission_photo_url(db, user_id=None, email: str | None = None) -> str | None:
+    """Return the latest uploaded passport_photo_url for a provisioned user or email."""
+    from sqlalchemy import func
+
+    if user_id:
+        match = (
+            db.query(AdmissionEnquiry.passport_photo_url)
+            .filter(
+                AdmissionEnquiry.provisioned_user_id == user_id,
+                AdmissionEnquiry.passport_photo_url.isnot(None),
+                AdmissionEnquiry.passport_photo_url != "",
+            )
+            .order_by(AdmissionEnquiry.created_at.desc())
+            .first()
+        )
+        if match and match[0]:
+            return match[0]
+
+    if email:
+        match = (
+            db.query(AdmissionEnquiry.passport_photo_url)
+            .filter(
+                func.lower(AdmissionEnquiry.email) == email.strip().lower(),
+                AdmissionEnquiry.passport_photo_url.isnot(None),
+                AdmissionEnquiry.passport_photo_url != "",
+            )
+            .order_by(AdmissionEnquiry.created_at.desc())
+            .first()
+        )
+        if match and match[0]:
+            return match[0]
+
+    return None

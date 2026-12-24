@@ -27,27 +27,48 @@ import {
     Video
 } from 'lucide-react';
 
-const studentNavItems = [
-    { text: 'Dashboard', icon: LayoutDashboard, path: '/student/dashboard' },
-    { text: 'My Profile', icon: User, path: '/student/profile' },
-    { text: 'My Courses', icon: BookOpen, path: '/student/courses' },
-    { text: 'Recorded Classes', icon: Video, path: '/student/recordings' },
-    { text: 'My Batch', icon: Layers, path: '/student/batch' },
-    { text: 'Timetable', icon: Calendar, path: '/student/timetable' },
-    { text: 'Attendance', icon: CalendarCheck, path: '/student/attendance' },
-    { text: 'Learning Materials', icon: FileText, path: '/student/materials' },
-    { text: 'Assignments', icon: CheckSquare, path: '/student/assignments' },
-    { text: 'Projects', icon: FolderGit2, path: '/student/projects' },
-    { text: 'Assessments', icon: Target, path: '/student/assessments' },
-    { text: 'Certificates', icon: Award, path: '/student/certificates' },
-    { text: 'Placement Support', icon: Briefcase, path: '/student/placements' },
-    { text: 'Fee Details', icon: CreditCard, path: '/student/fees' },
-    { text: 'Payment History', icon: Receipt, path: '/student/payments' },
-    { text: 'Leave Application', icon: CalendarOff, path: '/student/leaves' },
-    { text: 'Notifications', icon: Bell, path: '/student/notifications' },
-    { text: 'Support / Helpdesk', icon: HelpCircle, path: '/student/support' },
-    { text: 'Change Password', icon: Lock, path: '/student/change-password' },
+const studentNavGroups = [
+    {
+        label: 'Academic Overview',
+        items: [
+            { text: 'Dashboard', icon: LayoutDashboard, path: '/student/dashboard' },
+            { text: 'My Profile', icon: User, path: '/student/profile' },
+            { text: 'My Courses', icon: BookOpen, path: '/student/courses' },
+            { text: 'Recorded Classes', icon: Video, path: '/student/recordings' },
+            { text: 'My Batch', icon: Layers, path: '/student/batch' },
+            { text: 'Timetable', icon: Calendar, path: '/student/timetable' },
+        ],
+    },
+    {
+        label: 'Coursework & Progress',
+        items: [
+            { text: 'Attendance', icon: CalendarCheck, path: '/student/attendance' },
+            { text: 'Learning Materials', icon: FileText, path: '/student/materials' },
+            { text: 'Assignments', icon: CheckSquare, path: '/student/assignments' },
+            { text: 'Projects', icon: FolderGit2, path: '/student/projects' },
+            { text: 'Assessments', icon: Target, path: '/student/assessments' },
+            { text: 'Certificates', icon: Award, path: '/student/certificates' },
+        ],
+    },
+    {
+        label: 'Career & Campus',
+        items: [
+            { text: 'Placement Support', icon: Briefcase, path: '/student/placements' },
+            { text: 'Fee Details', icon: CreditCard, path: '/student/fees' },
+            { text: 'Payment History', icon: Receipt, path: '/student/payments' },
+            { text: 'Leave Application', icon: CalendarOff, path: '/student/leaves' },
+        ],
+    },
+    {
+        label: 'Account & Support',
+        items: [
+            { text: 'Notifications', icon: Bell, path: '/student/notifications' },
+            { text: 'Support / Helpdesk', icon: HelpCircle, path: '/student/support' },
+            { text: 'Change Password', icon: Lock, path: '/student/change-password' },
+        ],
+    },
 ];
+const studentNavItems = studentNavGroups.flatMap(g => g.items);
 
 const StudentLayout = ({ children }) => {
     const { user, logout } = useAuth();
@@ -91,60 +112,70 @@ const StudentLayout = ({ children }) => {
 
     const handleLogout = () => {
         logout();
-        navigate('/student/login');
+        navigate('/login');
     };
 
     const isActive = (path) => location.pathname === path;
 
     const renderSidebarContent = () => (
-        <div className="flex flex-col h-full bg-[#0B192C] text-slate-100 border-r border-slate-800">
+        <div
+            className="flex flex-col h-full text-slate-100 border-r border-slate-800"
+            style={{ background: 'linear-gradient(180deg, #071426 0%, #0B1F3A 100%)' }}
+        >
             {/* Student Portal Branding */}
             <div className="px-5 py-4 border-b border-slate-800/80">
                 <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shadow-md shadow-slate-950">
-                        <GraduationCap className="w-5 h-5 text-blue-400" />
+                    <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shadow-md shadow-slate-950">
+                        <GraduationCap className="w-5 h-5" />
                     </div>
                     <div>
-                        <p className="text-white font-bold text-sm leading-tight tracking-wide">Student Portal</p>
-                        <p className="text-blue-300 text-xs font-medium">Zhahi Tech Academy</p>
+                        <p className="text-white font-extrabold text-sm leading-tight tracking-wide">Student Campus</p>
+                        <p className="text-amber-300 text-[10px] font-bold tracking-wider uppercase mt-0.5">Zhahi Tech Academy</p>
                     </div>
                 </div>
             </div>
 
-            {/* Navigation (18 Items) */}
-            <nav 
-                ref={navRef} 
-                onScroll={handleNavScroll} 
-                className="flex-1 px-3 py-3 overflow-y-auto space-y-0.5 scrollbar-thin"
+            {/* Categorized Navigation */}
+            <nav
+                ref={navRef}
+                onScroll={handleNavScroll}
+                className="flex-1 px-3 py-3 overflow-y-auto space-y-4 scrollbar-thin"
             >
-                {studentNavItems.map((item) => {
-                    const active = isActive(item.path);
-                    const IconComponent = item.icon;
-                    return (
-                        <Link
-                            key={item.path}
-                            ref={active ? activeItemRef : null}
-                            to={item.path}
-                            onClick={() => {
-                                if (navRef.current) {
-                                    sessionStorage.setItem('student_sidebar_scroll', String(navRef.current.scrollTop));
-                                }
-                                setSidebarOpen(false);
-                            }}
-                            className={`group flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all no-underline ${
-                                active
-                                    ? 'bg-blue-600 text-white shadow-xs font-semibold'
-                                    : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
-                            }`}
-                        >
-                            <span className="w-5 flex items-center justify-center">
-                                <IconComponent className={`w-4 h-4 transition-colors ${active ? 'text-white' : 'text-slate-400 group-hover:text-blue-300'}`} />
-                            </span>
-                            <span className="truncate">{item.text}</span>
-                            {active && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-blue-300" />}
-                        </Link>
-                    );
-                })}
+                {studentNavGroups.map((group) => (
+                    <div key={group.label} className="space-y-0.5">
+                        <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400/80">
+                            {group.label}
+                        </p>
+                        {group.items.map((item) => {
+                            const active = isActive(item.path);
+                            const IconComponent = item.icon;
+                            return (
+                                <Link
+                                    key={item.path}
+                                    ref={active ? activeItemRef : null}
+                                    to={item.path}
+                                    onClick={() => {
+                                        if (navRef.current) {
+                                            sessionStorage.setItem('student_sidebar_scroll', String(navRef.current.scrollTop));
+                                        }
+                                        setSidebarOpen(false);
+                                    }}
+                                    className={`group flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all no-underline ${
+                                        active
+                                            ? 'bg-[#163661] text-white border border-[#2A548E] shadow-xs font-semibold'
+                                            : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
+                                    }`}
+                                >
+                                    <span className="w-5 flex items-center justify-center">
+                                        <IconComponent className={`w-4 h-4 transition-colors ${active ? 'text-amber-300' : 'text-slate-400 group-hover:text-amber-200'}`} />
+                                    </span>
+                                    <span className="truncate">{item.text}</span>
+                                    {active && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-amber-400" />}
+                                </Link>
+                            );
+                        })}
+                    </div>
+                ))}
 
                 {/* Logout Item */}
                 <button
@@ -161,9 +192,17 @@ const StudentLayout = ({ children }) => {
             {/* Student User Badge */}
             <div className="p-3 border-t border-slate-800">
                 <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-800/50 border border-slate-700/50">
-                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center font-bold text-xs text-white">
-                        {user?.first_name?.[0] || 'S'}
-                    </div>
+                    {user?.photo_url ? (
+                        <img
+                            src={user.photo_url}
+                            alt={user?.first_name || 'Student'}
+                            className="w-8 h-8 rounded-full object-cover border border-blue-400/50"
+                        />
+                    ) : (
+                        <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center font-bold text-xs text-white">
+                            {user?.first_name?.[0] || 'S'}
+                        </div>
+                    )}
                     <div className="flex-1 min-w-0">
                         <p className="text-white text-xs font-semibold truncate">{user?.first_name} {user?.last_name}</p>
                         <p className="text-blue-300 text-[10px] truncate">Enrolled Student</p>
@@ -226,9 +265,17 @@ const StudentLayout = ({ children }) => {
                             )}
                         </Link>
                         <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
-                            <div className="w-8 h-8 rounded-full bg-[#0B192C] text-white font-bold text-xs flex items-center justify-center">
-                                {user?.first_name?.[0] || 'S'}
-                            </div>
+                            {user?.photo_url ? (
+                                <img
+                                    src={user.photo_url}
+                                    alt={user?.first_name || 'Student'}
+                                    className="w-8 h-8 rounded-full object-cover border border-slate-200"
+                                />
+                            ) : (
+                                <div className="w-8 h-8 rounded-full bg-[#0B192C] text-white font-bold text-xs flex items-center justify-center">
+                                    {user?.first_name?.[0] || 'S'}
+                                </div>
+                            )}
                             <span className="text-xs font-semibold text-slate-700 hidden sm:inline">{user?.first_name}</span>
                         </div>
                     </div>

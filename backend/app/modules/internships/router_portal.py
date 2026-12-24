@@ -145,8 +145,11 @@ def get_intern_dashboard(
 
 @router.get("/profile")
 def get_intern_profile(
+    db: Session = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
+    from app.modules.admissions.models import get_admission_photo_url
+
     mentor_name = "Technical Mentor"
     mentor_email = "mentor@zhahitech.com"
     if intern.mentor and intern.mentor.user:
@@ -168,6 +171,7 @@ def get_intern_profile(
         "status": intern.status,
         "mentor_name": mentor_name,
         "mentor_email": mentor_email,
+        "photo_url": get_admission_photo_url(db, user_id=intern.user_id, email=intern.email),
     }
 
 

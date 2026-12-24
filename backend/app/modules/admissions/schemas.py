@@ -63,6 +63,22 @@ class EmailLogOut(BaseModel):
     class Config:
         from_attributes = True
 
+
+class EmailLogCreate(BaseModel):
+    recipient_email: Optional[EmailStr] = None
+    subject: str
+    body_text: str
+    email_type: Optional[str] = "CUSTOM_ADMIN_EMAIL"
+    send_live: bool = True
+
+
+class EmailLogUpdate(BaseModel):
+    recipient_email: Optional[EmailStr] = None
+    subject: Optional[str] = None
+    body_text: Optional[str] = None
+    email_type: Optional[str] = None
+    send_live: bool = False
+
 class AdmissionEnquiryOut(BaseModel):
     id: uuid.UUID
     enquiry_no: str
