@@ -1,12 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from datetime import date
 from typing import Any, List, Optional
 from uuid import UUID
 from app.db.database import get_db
 from app.modules.attendance import schemas, services
-from app.modules.batches.models import Batch
-from app.modules.staff.models import Staff
 from app.modules.auth.models import User
 from app.api.dependencies import get_current_user
 
@@ -19,13 +17,13 @@ def _is_admin(user: User) -> bool:
     return user.role.name in ("SuperAdmin", "Admin") or "*" in (user.role.permissions or [])
 
 
-def _verify_batch_access(db: Session, user: User, batch_id: UUID):
+def _verify_batch_access(db: Database, user: User, batch_id: UUID):
     if _is_admin(user):
         return
-    staff = db.query(Staff).filter(Staff.user_id == user.id).first()
+    staff = db["staff"].find_one({"user_id": str(user.id)})
     if not staff:
         raise HTTPException(status_code=403, detail="Not authorized")
-    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.staff_id == staff.id).first()
+    batch = db["batches"].find_one({"id": str(batch_id), "staff_id": str(staff["id"])})
     if not batch:
         raise HTTPException(status_code=403, detail="Not authorized for this batch")
 
@@ -33,7 +31,7 @@ def _verify_batch_access(db: Session, user: User, batch_id: UUID):
 @router.post("/mark")
 def mark_attendance(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     attendance_in: schemas.AttendanceCreate,
     current_user: User = Depends(get_current_user)
 ):
@@ -45,7 +43,7 @@ def mark_attendance(
 @router.get("/batch/{batch_id}")
 def get_attendance(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     batch_id: UUID,
     date: date,
     current_user: User = Depends(get_current_user)
@@ -56,7 +54,7 @@ def get_attendance(
 @router.get("/batch/{batch_id}/month")
 def get_monthly_attendance(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     batch_id: UUID,
     year: int = Query(..., description="Year e.g. 2025"),
     month: int = Query(..., description="Month 1-12"),
@@ -70,7 +68,7 @@ def get_monthly_attendance(
 @router.put("/update")
 def update_attendance(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     body: schemas.AttendanceUpdate,
     current_user: User = Depends(get_current_user)
 ):
@@ -83,7 +81,7 @@ def update_attendance(
 @router.post("/bulk-upload")
 def bulk_upload_attendance(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     file: UploadFile = File(...),
     batch_id: str = Form(...),
     year: Optional[int] = Form(None),
@@ -105,7 +103,7 @@ def bulk_upload_attendance(
 @router.get("/export/batch/{batch_id}")
 def export_attendance(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     batch_id: UUID,
     year: int = Query(None),
     month: int = Query(None),

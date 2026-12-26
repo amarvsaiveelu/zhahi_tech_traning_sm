@@ -1,28 +1,19 @@
+import io
+import re
 import uuid
 from datetime import date, datetime
-from typing import Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from pymongo.database import Database
 
-from app.db.database import get_db
-from app.modules.auth.models import User, Role
-from app.modules.staff.models import Staff
-from app.modules.internships.models import (
-    InternshipProgram,
-    Intern,
-    InternTask,
-    InternProject,
-    InternDailyReport,
-    InternWeeklyReport,
-    InternEvaluation,
-    InternMeeting,
-    InternAttendance,
-)
-from app.api.dependencies import get_current_user, require_roles
+from app.db.database import clean_doc, clean_docs, get_db, get_next_sequence, new_id, to_mongo
+from app.modules.auth.models import User
+from app.modules.auth.services import get_or_create_role
+from app.api.dependencies import require_roles
 from app.core.security import get_password_hash
 
 router = APIRouter()
+
 
 # ─────────────────────────────────────────────────────────────
 # 1. Programs Management (Admin / Staff)
@@ -30,23 +21,23 @@ router = APIRouter()
 
 @router.get("/programs")
 def get_programs(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    programs = db.query(InternshipProgram).all()
+    programs = clean_docs(list(db["internship_programs"].find()))
     results = []
     for p in programs:
-        intern_count = db.query(Intern).filter(Intern.program_id == p.id).count()
+        intern_count = db["interns"].count_documents({"program_id": p["id"]})
         results.append({
-            "id": p.id,
-            "title": p.title,
-            "description": p.description,
-            "department": p.department,
-            "duration": p.duration,
-            "start_date": str(p.start_date),
-            "end_date": str(p.end_date),
-            "internship_type": p.internship_type,
-            "is_active": p.is_active,
+            "id": p["id"],
+            "title": p["title"],
+            "description": p.get("description"),
+            "department": p["department"],
+            "duration": p["duration"],
+            "start_date": str(p["start_date"]),
+            "end_date": str(p["end_date"]),
+            "internship_type": p.get("internship_type", "Full-time"),
+            "is_active": p.get("is_active", True),
             "intern_count": intern_count,
         })
     return results
@@ -55,7 +46,7 @@ def get_programs(
 @router.post("/programs")
 def create_program(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
     title = data.get("title")
@@ -67,67 +58,67 @@ def create_program(
     if not title or not department or not start_date_str or not end_date_str:
         raise HTTPException(status_code=400, detail="Title, department, and start/end dates are required")
 
-    program = InternshipProgram(
-        title=title,
-        description=data.get("description"),
-        department=department,
-        duration=duration,
-        start_date=datetime.strptime(start_date_str, "%Y-%m-%d").date(),
-        end_date=datetime.strptime(end_date_str, "%Y-%m-%d").date(),
-        internship_type=data.get("internship_type", "Full-time"),
-        is_active=True,
-    )
-    db.add(program)
-    db.commit()
-    db.refresh(program)
-    return {"message": "Internship program created successfully!", "id": program.id}
+    pid = get_next_sequence(db, "internship_programs")
+    doc = to_mongo({
+        "id": pid,
+        "title": title,
+        "description": data.get("description"),
+        "department": department,
+        "duration": duration,
+        "start_date": datetime.strptime(start_date_str, "%Y-%m-%d").date(),
+        "end_date": datetime.strptime(end_date_str, "%Y-%m-%d").date(),
+        "internship_type": data.get("internship_type", "Full-time"),
+        "is_active": True,
+        "created_at": datetime.utcnow(),
+    })
+    db["internship_programs"].insert_one(doc)
+    return {"message": "Internship program created successfully!", "id": pid}
 
 
 @router.put("/programs/{program_id}")
 def update_program(
     program_id: int,
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    program = db.query(InternshipProgram).filter(InternshipProgram.id == program_id).first()
+    program = clean_doc(db["internship_programs"].find_one({"id": program_id}))
     if not program:
         raise HTTPException(status_code=404, detail="Program not found")
 
+    updates: dict = {}
     if "title" in data and data["title"]:
-        program.title = data["title"]
+        updates["title"] = data["title"]
     if "department" in data and data["department"]:
-        program.department = data["department"]
+        updates["department"] = data["department"]
     if "description" in data:
-        program.description = data["description"]
+        updates["description"] = data["description"]
     if "duration" in data and data["duration"]:
-        program.duration = data["duration"]
+        updates["duration"] = data["duration"]
     if "internship_type" in data and data["internship_type"]:
-        program.internship_type = data["internship_type"]
+        updates["internship_type"] = data["internship_type"]
     if "start_date" in data and data["start_date"]:
-        program.start_date = datetime.strptime(str(data["start_date"]), "%Y-%m-%d").date()
+        updates["start_date"] = datetime.strptime(str(data["start_date"]), "%Y-%m-%d").date().isoformat()
     if "end_date" in data and data["end_date"]:
-        program.end_date = datetime.strptime(str(data["end_date"]), "%Y-%m-%d").date()
+        updates["end_date"] = datetime.strptime(str(data["end_date"]), "%Y-%m-%d").date().isoformat()
 
-    db.commit()
-    db.refresh(program)
-    return {"message": "Program updated successfully", "id": program.id}
+    if updates:
+        db["internship_programs"].update_one({"id": program_id}, {"$set": updates})
+    return {"message": "Program updated successfully", "id": program_id}
 
 
 @router.delete("/programs/{program_id}")
 def delete_program(
     program_id: int,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    program = db.query(InternshipProgram).filter(InternshipProgram.id == program_id).first()
+    program = db["internship_programs"].find_one({"id": program_id})
     if not program:
         raise HTTPException(status_code=404, detail="Program not found")
 
-    # Unlink any interns from this program
-    db.query(Intern).filter(Intern.program_id == program_id).update({Intern.program_id: None})
-    db.delete(program)
-    db.commit()
+    db["interns"].update_many({"program_id": program_id}, {"$set": {"program_id": None}})
+    db["internship_programs"].delete_one({"id": program_id})
     return {"message": "Program deleted successfully"}
 
 
@@ -139,61 +130,72 @@ def delete_program(
 def get_all_interns(
     search: Optional[str] = None,
     program_id: Optional[int] = None,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    query = db.query(Intern)
+    query: dict = {}
     if program_id:
-        query = query.filter(Intern.program_id == program_id)
+        query["program_id"] = program_id
     if search:
-        s = f"%{search.lower()}%"
-        query = query.filter(
-            (Intern.name.ilike(s)) | (Intern.email.ilike(s)) | (Intern.intern_id.ilike(s))
-        )
-    interns = query.order_by(Intern.created_at.desc()).all()
+        regex = {"$regex": re.escape(search.lower()), "$options": "i"}
+        query["$or"] = [{"name": regex}, {"email": regex}, {"intern_id": regex}]
+
+    interns = clean_docs(list(db["interns"].find(query).sort("created_at", -1)))
+    programs_map = {p["id"]: p for p in clean_docs(list(db["internship_programs"].find()))}
+    batches_map = {str(b["id"]): b for b in clean_docs(list(db["batches"].find()))}
+    staff_map = {str(s["id"]): s for s in clean_docs(list(db["staff"].find()))}
+    users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
+
+    all_tasks = clean_docs(list(db["intern_tasks"].find()))
+    tasks_by_intern: dict = {}
+    for t in all_tasks:
+        tasks_by_intern.setdefault(str(t["intern_id"]), []).append(t)
 
     output = []
     for i in interns:
-        mentor_name = "Unassigned"
-        if i.mentor and i.mentor.user:
-            mentor_name = f"{i.mentor.user.first_name} {i.mentor.user.last_name}"
-        
-        # Calculate task progress
-        tot_tasks = len(i.tasks)
-        comp_tasks = sum(1 for t in i.tasks if t.status in ["COMPLETED", "APPROVED"])
+        iid = str(i["id"])
+        mentor = staff_map.get(str(i.get("mentor_id"))) if i.get("mentor_id") else None
+        mentor_user = users_map.get(str(mentor.get("user_id"))) if mentor else None
+        mentor_name = f"{mentor_user.first_name} {mentor_user.last_name}" if mentor_user else "Unassigned"
+
+        prog = programs_map.get(i.get("program_id"))
+        batch = batches_map.get(str(i.get("batch_id"))) if i.get("batch_id") else None
+        itasks = tasks_by_intern.get(iid, [])
+        tot_tasks = len(itasks)
+        comp_tasks = sum(1 for t in itasks if t.get("status") in ["COMPLETED", "APPROVED"])
         progress = round((comp_tasks / tot_tasks * 100) if tot_tasks > 0 else 0, 1)
 
         output.append({
-            "id": str(i.id),
-            "intern_id": i.intern_id,
-            "name": i.name,
-            "email": i.email,
-            "mobile_no": i.mobile_no,
-            "course": i.course or (i.program.title if i.program else i.department) or "",
-            "department": i.department,
-            "mode": i.mode or "Training mode",
-            "batch_id": str(i.batch_id) if i.batch_id else None,
-            "batch_name": i.batch.name if i.batch else None,
-            "venue": i.venue or "",
-            "timing": i.timing or "",
-            "major": i.major or "",
-            "duration": i.duration or (i.program.duration if i.program else "") or "",
-            "institution": i.institution or "",
-            "year_of_passing": i.year_of_passing,
-            "date_of_birth": str(i.date_of_birth) if i.date_of_birth else None,
-            "actual_start_month": i.actual_start_month or "",
-            "actual_end_month": i.actual_end_month or "",
-            "github_url": i.github_url or "",
-            "linkedin_url": i.linkedin_url or "",
-            "project_count": i.project_count if i.project_count is not None else 0,
-            "english_class_taken": i.english_class_taken or "",
-            "program_title": i.program.title if i.program else "General Internship",
-            "program_id": i.program_id,
-            "mentor_id": str(i.mentor_id) if i.mentor_id else None,
+            "id": iid,
+            "intern_id": i["intern_id"],
+            "name": i["name"],
+            "email": i["email"],
+            "mobile_no": i.get("mobile_no"),
+            "course": i.get("course") or (prog["title"] if prog else i.get("department")) or "",
+            "department": i.get("department"),
+            "mode": i.get("mode") or "Training mode",
+            "batch_id": str(i["batch_id"]) if i.get("batch_id") else None,
+            "batch_name": batch["name"] if batch else None,
+            "venue": i.get("venue") or "",
+            "timing": i.get("timing") or "",
+            "major": i.get("major") or "",
+            "duration": i.get("duration") or (prog["duration"] if prog else "") or "",
+            "institution": i.get("institution") or "",
+            "year_of_passing": i.get("year_of_passing"),
+            "date_of_birth": str(i["date_of_birth"]) if i.get("date_of_birth") else None,
+            "actual_start_month": i.get("actual_start_month") or "",
+            "actual_end_month": i.get("actual_end_month") or "",
+            "github_url": i.get("github_url") or "",
+            "linkedin_url": i.get("linkedin_url") or "",
+            "project_count": i["project_count"] if i.get("project_count") is not None else 0,
+            "english_class_taken": i.get("english_class_taken") or "",
+            "program_title": prog["title"] if prog else "General Internship",
+            "program_id": i.get("program_id"),
+            "mentor_id": str(i["mentor_id"]) if i.get("mentor_id") else None,
             "mentor_name": mentor_name,
-            "start_date": str(i.start_date),
-            "end_date": str(i.end_date),
-            "status": i.status,
+            "start_date": str(i["start_date"]),
+            "end_date": str(i["end_date"]),
+            "status": i.get("status", "ACTIVE"),
             "total_tasks": tot_tasks,
             "completed_tasks": comp_tasks,
             "progress": progress,
@@ -204,7 +206,7 @@ def get_all_interns(
 @router.post("/interns")
 def register_intern(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
     name = (data.get("name") or "").strip()
@@ -216,8 +218,7 @@ def register_intern(
         parts = raw_email.rsplit("@", 1)
         raw_email = parts[0].replace("@", ".") + "@" + parts[1]
     if not raw_email or "@" not in raw_email:
-        import re as _re
-        slug = _re.sub(r"[^a-z0-9]", "", name.lower())[:20] or "intern"
+        slug = re.sub(r"[^a-z0-9]", "", name.lower())[:20] or "intern"
         email = f"{slug}.{int(datetime.utcnow().timestamp())}@noemail.zhahi.local"
     else:
         email = raw_email
@@ -244,40 +245,36 @@ def register_intern(
         except ValueError:
             end_dt = start_dt
 
-    existing_user = db.query(User).filter(User.email == email).first()
-    if existing_user and existing_user.role and existing_user.role.name == "Intern":
-        raise HTTPException(status_code=400, detail="An intern with this email already exists")
+    existing_user = clean_doc(db["users"].find_one({"email": email}))
+    if existing_user:
+        r = clean_doc(db["roles"].find_one({"id": existing_user.get("role_id")}))
+        if r and r.get("name") == "Intern":
+            raise HTTPException(status_code=400, detail="An intern with this email already exists")
 
-    intern_role = db.query(Role).filter(Role.name == "Intern").first()
-    if not intern_role:
-        intern_role = Role(name="Intern", permissions=["intern:access", "read:self"])
-        db.add(intern_role)
-        db.commit()
+    intern_role = get_or_create_role(db, "Intern", permissions=["intern:access", "read:self"])
 
     if not existing_user:
-        user = User(
-            email=email,
-            hashed_password=get_password_hash("intern123"),
-            first_name=name.split(" ")[0],
-            last_name=" ".join(name.split(" ")[1:]) if len(name.split(" ")) > 1 else "",
-            role_id=intern_role.id,
-            is_active=True
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
+        uid = new_id()
+        db["users"].insert_one({
+            "id": uid,
+            "email": email,
+            "hashed_password": get_password_hash("intern123"),
+            "first_name": name.split(" ")[0],
+            "last_name": " ".join(name.split(" ")[1:]) if len(name.split(" ")) > 1 else "",
+            "role_id": intern_role["id"],
+            "is_active": True,
+        })
     else:
-        user = existing_user
+        uid = str(existing_user["id"])
 
-    # Generate intern ID: INT-YEAR-COUNT
     year = date.today().year
-    count = db.query(Intern).count() + 1
+    count = db["interns"].count_documents({}) + 1
     gen_id = f"INT-{year}-{count:03d}"
 
     mentor_uuid = None
     if mentor_id_str:
         try:
-            mentor_uuid = uuid.UUID(mentor_id_str)
+            mentor_uuid = str(uuid.UUID(mentor_id_str))
         except ValueError:
             mentor_uuid = None
 
@@ -302,42 +299,46 @@ def register_intern(
         except (ValueError, TypeError):
             proj_count_val = 0
 
-    intern = Intern(
-        user_id=user.id,
-        intern_id=gen_id,
-        program_id=program_id,
-        mentor_id=mentor_uuid,
-        name=name,
-        email=email,
-        mobile_no=mobile_no,
-        course=data.get("course") or None,
-        department=department,
-        mode=mode,
-        timing=data.get("timing") or None,
-        major=data.get("major") or None,
-        duration=data.get("duration") or None,
-        institution=data.get("institution") or None,
-        year_of_passing=yop_val,
-        date_of_birth=dob_val,
-        actual_start_month=data.get("actual_start_month") or None,
-        actual_end_month=data.get("actual_end_month") or None,
-        github_url=data.get("github_url") or None,
-        linkedin_url=data.get("linkedin_url") or None,
-        project_count=proj_count_val,
-        english_class_taken=data.get("english_class_taken") or None,
-        start_date=start_dt,
-        end_date=end_dt,
-        status=data.get("status") or "ACTIVE"
-    )
-    db.add(intern)
-    db.commit()
-    db.refresh(intern)
+    intern_doc = to_mongo({
+        "id": new_id(),
+        "user_id": uid,
+        "intern_id": gen_id,
+        "program_id": program_id,
+        "mentor_id": mentor_uuid,
+        "name": name,
+        "email": email,
+        "mobile_no": mobile_no,
+        "course": data.get("course") or None,
+        "department": department,
+        "mode": mode,
+        "batch_id": None,
+        "venue": None,
+        "timing": data.get("timing") or None,
+        "major": data.get("major") or None,
+        "duration": data.get("duration") or None,
+        "institution": data.get("institution") or None,
+        "year_of_passing": yop_val,
+        "date_of_birth": dob_val,
+        "actual_start_month": data.get("actual_start_month") or None,
+        "actual_end_month": data.get("actual_end_month") or None,
+        "github_url": data.get("github_url") or None,
+        "linkedin_url": data.get("linkedin_url") or None,
+        "project_count": proj_count_val,
+        "english_class_taken": data.get("english_class_taken") or None,
+        "start_date": start_dt,
+        "end_date": end_dt,
+        "status": data.get("status") or "ACTIVE",
+        "is_certificate_approved": False,
+        "resource_access_status": "LOCKED",
+        "created_at": datetime.utcnow(),
+    })
+    db["interns"].insert_one(intern_doc)
 
     return {
         "message": "Intern registered successfully!",
-        "intern_id": intern.intern_id,
-        "email": intern.email,
-        "default_password": "intern123"
+        "intern_id": gen_id,
+        "email": email,
+        "default_password": "intern123",
     }
 
 
@@ -345,110 +346,123 @@ def register_intern(
 def update_intern(
     intern_id: uuid.UUID,
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    intern = db.query(Intern).filter(Intern.id == intern_id).first()
+    iid = str(intern_id)
+    intern = clean_doc(db["interns"].find_one({"id": iid}))
     if not intern:
         raise HTTPException(status_code=404, detail="Intern not found")
 
+    updates: dict = {}
     if "name" in data and data["name"]:
-        intern.name = data["name"]
-        if intern.user:
-            intern.user.first_name = data["name"].split(" ")[0]
-            intern.user.last_name = " ".join(data["name"].split(" ")[1:]) if len(data["name"].split(" ")) > 1 else ""
+        updates["name"] = data["name"]
+        if intern.get("user_id"):
+            db["users"].update_one(
+                {"id": str(intern["user_id"])},
+                {"$set": {
+                    "first_name": data["name"].split(" ")[0],
+                    "last_name": " ".join(data["name"].split(" ")[1:]) if len(data["name"].split(" ")) > 1 else "",
+                }},
+            )
     if "mobile_no" in data:
-        intern.mobile_no = data["mobile_no"]
+        updates["mobile_no"] = data["mobile_no"]
     if "course" in data:
-        intern.course = data["course"] or None
+        updates["course"] = data["course"] or None
     if "department" in data:
-        intern.department = data["department"]
+        updates["department"] = data["department"]
     if "mode" in data and data["mode"]:
-        intern.mode = data["mode"]
+        updates["mode"] = data["mode"]
     if "timing" in data:
-        intern.timing = data["timing"] or None
+        updates["timing"] = data["timing"] or None
     if "major" in data:
-        intern.major = data["major"] or None
+        updates["major"] = data["major"] or None
     if "duration" in data:
-        intern.duration = data["duration"] or None
+        updates["duration"] = data["duration"] or None
     if "institution" in data:
-        intern.institution = data["institution"] or None
+        updates["institution"] = data["institution"] or None
     if "year_of_passing" in data:
         try:
-            intern.year_of_passing = int(data["year_of_passing"]) if data["year_of_passing"] not in (None, "") else None
+            updates["year_of_passing"] = int(data["year_of_passing"]) if data["year_of_passing"] not in (None, "") else None
         except (ValueError, TypeError):
             pass
     if "date_of_birth" in data:
         if data["date_of_birth"]:
             try:
-                intern.date_of_birth = datetime.strptime(str(data["date_of_birth"]), "%Y-%m-%d").date()
+                updates["date_of_birth"] = datetime.strptime(str(data["date_of_birth"]), "%Y-%m-%d").date()
             except ValueError:
                 pass
         else:
-            intern.date_of_birth = None
+            updates["date_of_birth"] = None
     if "actual_start_month" in data:
-        intern.actual_start_month = data["actual_start_month"] or None
+        updates["actual_start_month"] = data["actual_start_month"] or None
     if "actual_end_month" in data:
-        intern.actual_end_month = data["actual_end_month"] or None
+        updates["actual_end_month"] = data["actual_end_month"] or None
     if "github_url" in data:
-        intern.github_url = data["github_url"] or None
+        updates["github_url"] = data["github_url"] or None
     if "linkedin_url" in data:
-        intern.linkedin_url = data["linkedin_url"] or None
+        updates["linkedin_url"] = data["linkedin_url"] or None
     if "project_count" in data:
         try:
-            intern.project_count = int(data["project_count"]) if data["project_count"] not in (None, "") else 0
+            updates["project_count"] = int(data["project_count"]) if data["project_count"] not in (None, "") else 0
         except (ValueError, TypeError):
             pass
     if "english_class_taken" in data:
-        intern.english_class_taken = data["english_class_taken"] or None
+        updates["english_class_taken"] = data["english_class_taken"] or None
     if "batch_id" in data:
         if data["batch_id"]:
             try:
-                intern.batch_id = uuid.UUID(str(data["batch_id"]))
+                updates["batch_id"] = str(uuid.UUID(str(data["batch_id"])))
             except ValueError:
-                intern.batch_id = None
+                updates["batch_id"] = None
         else:
-            intern.batch_id = None
+            updates["batch_id"] = None
     if "venue" in data:
-        intern.venue = data["venue"] or None
+        updates["venue"] = data["venue"] or None
     if "status" in data and data["status"]:
-        intern.status = data["status"]
+        updates["status"] = data["status"]
     if "program_id" in data:
-        intern.program_id = data["program_id"] or None
+        updates["program_id"] = data["program_id"] or None
     if "mentor_id" in data:
         if data["mentor_id"]:
             try:
-                intern.mentor_id = uuid.UUID(str(data["mentor_id"]))
+                updates["mentor_id"] = str(uuid.UUID(str(data["mentor_id"])))
             except ValueError:
-                intern.mentor_id = None
+                updates["mentor_id"] = None
         else:
-            intern.mentor_id = None
+            updates["mentor_id"] = None
     if "start_date" in data and data["start_date"]:
-        intern.start_date = datetime.strptime(str(data["start_date"]), "%Y-%m-%d").date()
+        updates["start_date"] = datetime.strptime(str(data["start_date"]), "%Y-%m-%d").date()
     if "end_date" in data and data["end_date"]:
-        intern.end_date = datetime.strptime(str(data["end_date"]), "%Y-%m-%d").date()
+        updates["end_date"] = datetime.strptime(str(data["end_date"]), "%Y-%m-%d").date()
 
-    db.commit()
-    db.refresh(intern)
-    return {"message": "Intern updated successfully", "id": str(intern.id)}
+    if updates:
+        db["interns"].update_one({"id": iid}, {"$set": to_mongo(updates)})
+    return {"message": "Intern updated successfully", "id": iid}
 
 
 @router.delete("/interns/{intern_id}")
 def delete_intern(
     intern_id: uuid.UUID,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    intern = db.query(Intern).filter(Intern.id == intern_id).first()
+    iid = str(intern_id)
+    intern = clean_doc(db["interns"].find_one({"id": iid}))
     if not intern:
         raise HTTPException(status_code=404, detail="Intern not found")
 
-    if intern.user:
-        intern.user.is_active = False
-        db.add(intern.user)
+    if intern.get("user_id"):
+        db["users"].update_one({"id": str(intern["user_id"])}, {"$set": {"is_active": False}})
 
-    db.delete(intern)
-    db.commit()
+    db["intern_tasks"].delete_many({"intern_id": iid})
+    db["intern_projects"].delete_many({"intern_id": iid})
+    db["intern_daily_reports"].delete_many({"intern_id": iid})
+    db["intern_weekly_reports"].delete_many({"intern_id": iid})
+    db["intern_evaluations"].delete_many({"intern_id": iid})
+    db["intern_meetings"].delete_many({"intern_id": iid})
+    db["intern_attendance"].delete_many({"intern_id": iid})
+    db["interns"].delete_one({"id": iid})
     return {"message": "Intern deleted successfully"}
 
 
@@ -524,13 +538,10 @@ def _parse_intern_date(val):
 @router.post("/interns/bulk-upload")
 def bulk_upload_interns(
     file: UploadFile = File(...),
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    import io
-    import re
     from openpyxl import load_workbook
-    from app.modules.batches.models import Batch
 
     if not file.filename.endswith((".xlsx", ".xls")):
         raise HTTPException(status_code=400, detail="Only Excel files (.xlsx) are supported")
@@ -554,17 +565,12 @@ def bulk_upload_interns(
     name_col = next((i for i, f in field_map.items() if f == "name"), None)
     email_col = next((i for i, f in field_map.items() if f == "email"), None)
 
-    intern_role = db.query(Role).filter(Role.name == "Intern").first()
-    if not intern_role:
-        intern_role = Role(name="Intern", permissions=["intern:access", "read:self"])
-        db.add(intern_role)
-        db.commit()
-        db.refresh(intern_role)
+    intern_role = get_or_create_role(db, "Intern", permissions=["intern:access", "read:self"])
 
     batches_by_name = {
-        (b.name or "").strip().lower(): b.id
-        for b in db.query(Batch).all()
-        if b.name
+        (b.get("name") or "").strip().lower(): str(b["id"])
+        for b in db["batches"].find()
+        if b.get("name")
     }
 
     created = 0
@@ -622,88 +628,89 @@ def bulk_upload_interns(
             batch_name = _str_or_none("batch_name")
             batch_id = batches_by_name.get(batch_name.lower()) if batch_name else None
 
-            existing_intern = db.query(Intern).filter(Intern.email == email_val).first()
+            existing_intern = clean_doc(db["interns"].find_one({"email": email_val}))
             if existing_intern:
-                existing_intern.name = name_val
-                existing_intern.mobile_no = _str_or_none("mobile_no")
-                existing_intern.course = _str_or_none("course")
-                existing_intern.department = _str_or_none("department") or existing_intern.department
-                existing_intern.mode = _str_or_none("mode") or existing_intern.mode
+                updates = to_mongo({
+                    "name": name_val,
+                    "mobile_no": _str_or_none("mobile_no"),
+                    "course": _str_or_none("course"),
+                    "department": _str_or_none("department") or existing_intern.get("department"),
+                    "mode": _str_or_none("mode") or existing_intern.get("mode"),
+                    "timing": _str_or_none("timing"),
+                    "major": _str_or_none("major"),
+                    "duration": _str_or_none("duration"),
+                    "institution": _str_or_none("institution"),
+                    "year_of_passing": yop,
+                    "date_of_birth": dob,
+                    "actual_start_month": _str_or_none("actual_start_month"),
+                    "actual_end_month": _str_or_none("actual_end_month"),
+                    "github_url": _str_or_none("github_url"),
+                    "linkedin_url": _str_or_none("linkedin_url"),
+                    "project_count": proj_count,
+                    "status": _str_or_none("status") or existing_intern.get("status"),
+                    "english_class_taken": _str_or_none("english_class_taken"),
+                    "start_date": start_dt,
+                    "end_date": end_dt,
+                })
                 if batch_id:
-                    existing_intern.batch_id = batch_id
-                existing_intern.timing = _str_or_none("timing")
-                existing_intern.major = _str_or_none("major")
-                existing_intern.duration = _str_or_none("duration")
-                existing_intern.institution = _str_or_none("institution")
-                existing_intern.year_of_passing = yop
-                existing_intern.date_of_birth = dob
-                existing_intern.actual_start_month = _str_or_none("actual_start_month")
-                existing_intern.actual_end_month = _str_or_none("actual_end_month")
-                existing_intern.github_url = _str_or_none("github_url")
-                existing_intern.linkedin_url = _str_or_none("linkedin_url")
-                existing_intern.project_count = proj_count
-                existing_intern.status = _str_or_none("status") or existing_intern.status
-                existing_intern.english_class_taken = _str_or_none("english_class_taken")
-                existing_intern.start_date = start_dt
-                existing_intern.end_date = end_dt
-                db.commit()
+                    updates["batch_id"] = batch_id
+                db["interns"].update_one({"id": str(existing_intern["id"])}, {"$set": updates})
                 updated += 1
                 continue
 
-            existing_user = db.query(User).filter(User.email == email_val).first()
+            existing_user = clean_doc(db["users"].find_one({"email": email_val}))
             if not existing_user:
-                user_obj = User(
-                    email=email_val,
-                    hashed_password=get_password_hash("intern123"),
-                    first_name=name_val.split(" ")[0],
-                    last_name=" ".join(name_val.split(" ")[1:]) if len(name_val.split(" ")) > 1 else "",
-                    role_id=intern_role.id,
-                    is_active=True,
-                )
-                db.add(user_obj)
-                db.commit()
-                db.refresh(user_obj)
+                uid = new_id()
+                db["users"].insert_one({
+                    "id": uid,
+                    "email": email_val,
+                    "hashed_password": get_password_hash("intern123"),
+                    "first_name": name_val.split(" ")[0],
+                    "last_name": " ".join(name_val.split(" ")[1:]) if len(name_val.split(" ")) > 1 else "",
+                    "role_id": intern_role["id"],
+                    "is_active": True,
+                })
             else:
-                user_obj = existing_user
+                uid = str(existing_user["id"])
 
             year = date.today().year
-            count = db.query(Intern).count() + 1
+            count = db["interns"].count_documents({}) + 1
             gen_id = f"INT-{year}-{count:03d}"
 
-            new_intern = Intern(
-                user_id=user_obj.id,
-                intern_id=gen_id,
-                name=name_val,
-                email=email_val,
-                mobile_no=_str_or_none("mobile_no"),
-                course=_str_or_none("course"),
-                department=_str_or_none("department") or "Engineering",
-                mode=_str_or_none("mode") or "Training mode",
-                batch_id=batch_id,
-                timing=_str_or_none("timing"),
-                major=_str_or_none("major"),
-                duration=_str_or_none("duration"),
-                institution=_str_or_none("institution"),
-                year_of_passing=yop,
-                date_of_birth=dob,
-                actual_start_month=_str_or_none("actual_start_month"),
-                actual_end_month=_str_or_none("actual_end_month"),
-                github_url=_str_or_none("github_url"),
-                linkedin_url=_str_or_none("linkedin_url"),
-                project_count=proj_count,
-                status=_str_or_none("status") or "ACTIVE",
-                english_class_taken=_str_or_none("english_class_taken"),
-                start_date=start_dt,
-                end_date=end_dt,
-            )
-            db.add(new_intern)
-            db.commit()
+            db["interns"].insert_one(to_mongo({
+                "id": new_id(),
+                "user_id": uid,
+                "intern_id": gen_id,
+                "name": name_val,
+                "email": email_val,
+                "mobile_no": _str_or_none("mobile_no"),
+                "course": _str_or_none("course"),
+                "department": _str_or_none("department") or "Engineering",
+                "mode": _str_or_none("mode") or "Training mode",
+                "batch_id": batch_id,
+                "timing": _str_or_none("timing"),
+                "major": _str_or_none("major"),
+                "duration": _str_or_none("duration"),
+                "institution": _str_or_none("institution"),
+                "year_of_passing": yop,
+                "date_of_birth": dob,
+                "actual_start_month": _str_or_none("actual_start_month"),
+                "actual_end_month": _str_or_none("actual_end_month"),
+                "github_url": _str_or_none("github_url"),
+                "linkedin_url": _str_or_none("linkedin_url"),
+                "project_count": proj_count,
+                "status": _str_or_none("status") or "ACTIVE",
+                "english_class_taken": _str_or_none("english_class_taken"),
+                "start_date": start_dt,
+                "end_date": end_dt,
+                "is_certificate_approved": False,
+                "resource_access_status": "LOCKED",
+                "created_at": datetime.utcnow(),
+            }))
             created += 1
         except HTTPException as he:
-            db.rollback()
             errors.append(f"Row {row_idx}: {he.detail}")
         except Exception as e:
-            db.rollback()
             errors.append(f"Row {row_idx}: {str(e)}")
 
     return {"created": created, "updated": updated, "errors": errors, "total_rows": ws.max_row - 1}
@@ -716,30 +723,31 @@ def bulk_upload_interns(
 @router.get("/tasks")
 def get_all_tasks(
     intern_id: Optional[str] = None,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    query = db.query(InternTask)
+    query: dict = {}
     if intern_id:
         try:
-            query = query.filter(InternTask.intern_id == uuid.UUID(intern_id))
+            query["intern_id"] = str(uuid.UUID(intern_id))
         except ValueError:
             pass
-    tasks = query.order_by(InternTask.created_at.desc()).all()
+    tasks = clean_docs(list(db["intern_tasks"].find(query).sort("created_at", -1)))
+    interns_map = {str(i["id"]): i for i in clean_docs(list(db["interns"].find()))}
     return [
         {
-            "id": str(t.id),
-            "intern_id": str(t.intern_id),
-            "intern_name": t.intern.name if t.intern else "Unknown",
-            "title": t.title,
-            "description": t.description,
-            "priority": t.priority,
-            "due_date": str(t.due_date) if t.due_date else None,
-            "status": t.status,
-            "submission_link": t.submission_link,
-            "submission_notes": t.submission_notes,
-            "mentor_remarks": t.mentor_remarks,
-            "created_at": str(t.created_at.date()),
+            "id": str(t["id"]),
+            "intern_id": str(t["intern_id"]),
+            "intern_name": interns_map[str(t["intern_id"])]["name"] if str(t["intern_id"]) in interns_map else "Unknown",
+            "title": t["title"],
+            "description": t.get("description"),
+            "priority": t.get("priority", "MEDIUM"),
+            "due_date": str(t["due_date"]) if t.get("due_date") else None,
+            "status": t.get("status", "ASSIGNED"),
+            "submission_link": t.get("submission_link"),
+            "submission_notes": t.get("submission_notes"),
+            "mentor_remarks": t.get("mentor_remarks"),
+            "created_at": str(t["created_at"].date()) if isinstance(t.get("created_at"), datetime) else str(t.get("created_at", "")),
         }
         for t in tasks
     ]
@@ -748,7 +756,7 @@ def get_all_tasks(
 @router.post("/tasks")
 def create_intern_task(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
     intern_id_str = data.get("intern_id")
@@ -760,40 +768,44 @@ def create_intern_task(
     if not intern_id_str or not title:
         raise HTTPException(status_code=400, detail="Intern ID and task title are required")
 
-    task = InternTask(
-        intern_id=uuid.UUID(intern_id_str),
-        title=title,
-        description=description,
-        priority=priority,
-        due_date=datetime.strptime(due_date_str, "%Y-%m-%d").date() if due_date_str else None,
-        assigned_by=current_user.id,
-        status="ASSIGNED"
-    )
-    db.add(task)
-    db.commit()
-    db.refresh(task)
-    return {"message": "Task assigned to intern successfully!", "id": str(task.id)}
+    tid = new_id()
+    now = datetime.utcnow()
+    db["intern_tasks"].insert_one(to_mongo({
+        "id": tid,
+        "intern_id": str(uuid.UUID(intern_id_str)),
+        "title": title,
+        "description": description,
+        "priority": priority,
+        "due_date": datetime.strptime(due_date_str, "%Y-%m-%d").date() if due_date_str else None,
+        "assigned_by": str(current_user.id),
+        "status": "ASSIGNED",
+        "submission_link": None,
+        "submission_notes": None,
+        "mentor_remarks": None,
+        "created_at": now,
+        "updated_at": now,
+    }))
+    return {"message": "Task assigned to intern successfully!", "id": tid}
 
 
 @router.put("/tasks/{task_id}/review")
 def review_intern_task(
     task_id: str,
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    task = db.query(InternTask).filter(InternTask.id == uuid.UUID(task_id)).first()
+    tid = str(uuid.UUID(task_id))
+    task = db["intern_tasks"].find_one({"id": tid})
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    status_val = data.get("status")
-    remarks = data.get("remarks")
-
-    if status_val:
-        task.status = status_val
-    if remarks:
-        task.mentor_remarks = remarks
-    db.commit()
+    updates: dict = {"updated_at": datetime.utcnow()}
+    if data.get("status"):
+        updates["status"] = data["status"]
+    if data.get("remarks"):
+        updates["mentor_remarks"] = data["remarks"]
+    db["intern_tasks"].update_one({"id": tid}, {"$set": updates})
     return {"message": "Task review updated successfully!"}
 
 
@@ -801,42 +813,41 @@ def review_intern_task(
 def update_intern_task(
     task_id: str,
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    task = db.query(InternTask).filter(InternTask.id == uuid.UUID(task_id)).first()
+    tid = str(uuid.UUID(task_id))
+    task = db["intern_tasks"].find_one({"id": tid})
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
+    updates: dict = {"updated_at": datetime.utcnow()}
     if "title" in data and data["title"]:
-        task.title = data["title"]
+        updates["title"] = data["title"]
     if "description" in data:
-        task.description = data["description"]
+        updates["description"] = data["description"]
     if "priority" in data and data["priority"]:
-        task.priority = data["priority"]
+        updates["priority"] = data["priority"]
     if "status" in data and data["status"]:
-        task.status = data["status"]
+        updates["status"] = data["status"]
     if "due_date" in data:
-        task.due_date = datetime.strptime(str(data["due_date"]), "%Y-%m-%d").date() if data["due_date"] else None
+        updates["due_date"] = datetime.strptime(str(data["due_date"]), "%Y-%m-%d").date().isoformat() if data["due_date"] else None
     if "mentor_remarks" in data:
-        task.mentor_remarks = data["mentor_remarks"]
+        updates["mentor_remarks"] = data["mentor_remarks"]
 
-    db.commit()
-    return {"message": "Task updated successfully!", "id": str(task.id)}
+    db["intern_tasks"].update_one({"id": tid}, {"$set": updates})
+    return {"message": "Task updated successfully!", "id": tid}
 
 
 @router.delete("/tasks/{task_id}")
 def delete_intern_task(
     task_id: str,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    task = db.query(InternTask).filter(InternTask.id == uuid.UUID(task_id)).first()
-    if not task:
+    res = db["intern_tasks"].delete_one({"id": str(uuid.UUID(task_id))})
+    if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Task not found")
-
-    db.delete(task)
-    db.commit()
     return {"message": "Task deleted successfully"}
 
 
@@ -846,21 +857,22 @@ def delete_intern_task(
 
 @router.get("/reports/daily")
 def get_daily_reports(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    reports = db.query(InternDailyReport).order_by(InternDailyReport.report_date.desc()).all()
+    reports = clean_docs(list(db["intern_daily_reports"].find().sort("report_date", -1)))
+    interns_map = {str(i["id"]): i for i in clean_docs(list(db["interns"].find()))}
     return [
         {
-            "id": str(r.id),
-            "intern_name": r.intern.name if r.intern else "Intern",
-            "report_date": str(r.report_date),
-            "tasks_completed": r.tasks_completed,
-            "work_description": r.work_description,
-            "challenges": r.challenges,
-            "next_day_plan": r.next_day_plan,
-            "status": r.status,
-            "mentor_remarks": r.mentor_remarks,
+            "id": str(r["id"]),
+            "intern_name": interns_map[str(r["intern_id"])]["name"] if str(r["intern_id"]) in interns_map else "Intern",
+            "report_date": str(r["report_date"]),
+            "tasks_completed": r["tasks_completed"],
+            "work_description": r["work_description"],
+            "challenges": r.get("challenges"),
+            "next_day_plan": r.get("next_day_plan"),
+            "status": r.get("status", "SUBMITTED"),
+            "mentor_remarks": r.get("mentor_remarks"),
         }
         for r in reports
     ]
@@ -868,22 +880,23 @@ def get_daily_reports(
 
 @router.get("/reports/weekly")
 def get_weekly_reports(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
-    reports = db.query(InternWeeklyReport).order_by(InternWeeklyReport.created_at.desc()).all()
+    reports = clean_docs(list(db["intern_weekly_reports"].find().sort("created_at", -1)))
+    interns_map = {str(i["id"]): i for i in clean_docs(list(db["interns"].find()))}
     return [
         {
-            "id": str(r.id),
-            "intern_name": r.intern.name if r.intern else "Intern",
-            "week_number": r.week_number,
-            "summary": r.summary,
-            "completed_tasks": r.completed_tasks,
-            "pending_tasks": r.pending_tasks,
-            "progress": r.progress,
-            "learning_outcomes": r.learning_outcomes,
-            "status": r.status,
-            "mentor_feedback": r.mentor_feedback,
+            "id": str(r["id"]),
+            "intern_name": interns_map[str(r["intern_id"])]["name"] if str(r["intern_id"]) in interns_map else "Intern",
+            "week_number": r["week_number"],
+            "summary": r["summary"],
+            "completed_tasks": r.get("completed_tasks"),
+            "pending_tasks": r.get("pending_tasks"),
+            "progress": r.get("progress", 0.0),
+            "learning_outcomes": r.get("learning_outcomes"),
+            "status": r.get("status", "SUBMITTED"),
+            "mentor_feedback": r.get("mentor_feedback"),
         }
         for r in reports
     ]
@@ -896,7 +909,7 @@ def get_weekly_reports(
 @router.post("/evaluations")
 def submit_intern_evaluation(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "Staff", "HR"])),
 ):
     intern_id_str = data.get("intern_id")
@@ -906,15 +919,16 @@ def submit_intern_evaluation(
     rep = float(data.get("report_submission_score", 0))
     overall = round((tech + comm + prob + rep) / 4, 1)
 
-    eval_obj = InternEvaluation(
-        intern_id=uuid.UUID(intern_id_str),
-        technical_score=tech,
-        communication_score=comm,
-        problem_solving_score=prob,
-        report_submission_score=rep,
-        overall_score=overall,
-        remarks=data.get("remarks")
-    )
-    db.add(eval_obj)
-    db.commit()
+    db["intern_evaluations"].insert_one({
+        "id": new_id(),
+        "intern_id": str(uuid.UUID(intern_id_str)),
+        "mentor_id": None,
+        "technical_score": tech,
+        "communication_score": comm,
+        "problem_solving_score": prob,
+        "report_submission_score": rep,
+        "overall_score": overall,
+        "remarks": data.get("remarks"),
+        "evaluated_at": datetime.utcnow(),
+    })
     return {"message": "Evaluation submitted successfully!", "overall_score": overall}

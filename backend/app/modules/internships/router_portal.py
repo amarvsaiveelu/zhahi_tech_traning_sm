@@ -1,77 +1,71 @@
 import uuid
 from datetime import date, datetime, timedelta
-from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from pymongo.database import Database
 
-from app.db.database import get_db
+from app.db.database import clean_doc, clean_docs, get_db, new_id, parse_date, parse_time, to_mongo
 from app.modules.auth.models import User
-from app.modules.staff.models import Staff
-from app.modules.internships.models import (
-    InternshipProgram,
-    Intern,
-    InternTask,
-    InternProject,
-    InternDailyReport,
-    InternWeeklyReport,
-    InternEvaluation,
-    InternMeeting,
-    InternAttendance,
-)
-from app.modules.students.models_portal import SupportTicket
-from app.modules.notifications.models import Notification
+from app.modules.internships.models import Intern
 from app.api.dependencies import get_current_user, require_roles
 
 router = APIRouter()
 
-# Dependency to get currently logged in Intern record
+
 def get_current_intern(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["Intern", "SuperAdmin"]))
 ) -> Intern:
-    intern = db.query(Intern).filter(Intern.user_id == current_user.id).first()
+    intern = clean_doc(db["interns"].find_one({"user_id": str(current_user.id)}))
     if not intern:
-        intern = db.query(Intern).filter(Intern.email == current_user.email).first()
+        intern = clean_doc(db["interns"].find_one({"email": current_user.email}))
     if not intern and current_user.role and current_user.role.name == "SuperAdmin":
-        intern = db.query(Intern).first()
+        intern = clean_doc(db["interns"].find_one())
     if not intern:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Intern profile not found for this account"
+            detail="Intern profile not found for this account",
         )
     return intern
 
 
+def _get_mentor_and_user(db: Database, intern: Intern):
+    mentor = clean_doc(db["staff"].find_one({"id": str(intern["mentor_id"])})) if intern.get("mentor_id") else None
+    mentor_user = clean_doc(db["users"].find_one({"id": str(mentor["user_id"])})) if mentor and mentor.get("user_id") else None
+    return mentor, mentor_user
+
+
+def _get_program(db: Database, intern: Intern):
+    return clean_doc(db["internship_programs"].find_one({"id": intern["program_id"]})) if intern.get("program_id") is not None else None
+
+
 @router.get("/dashboard")
 def get_intern_dashboard(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
     current_user: User = Depends(get_current_user),
 ):
-    # Mentor info
-    mentor_name = "Assigned Mentor"
-    mentor_role = "Senior Technical Lead"
-    if intern.mentor and intern.mentor.user:
-        mentor_name = f"{intern.mentor.user.first_name} {intern.mentor.user.last_name}"
-        mentor_role = intern.mentor.designation or "Technical Mentor"
+    iid = str(intern.id)
+    mentor, mentor_user = _get_mentor_and_user(db, intern)
+    program = _get_program(db, intern)
 
-    # Tasks stats
-    total_tasks = len(intern.tasks)
-    completed_tasks = sum(1 for t in intern.tasks if t.status in ["COMPLETED", "APPROVED"])
+    mentor_name = f"{mentor_user.first_name} {mentor_user.last_name}" if mentor_user else "Assigned Mentor"
+    mentor_role = (mentor.get("designation") or "Technical Mentor") if mentor else "Senior Technical Lead"
+
+    tasks = clean_docs(list(db["intern_tasks"].find({"intern_id": iid})))
+    total_tasks = len(tasks)
+    completed_tasks = sum(1 for t in tasks if t.get("status") in ["COMPLETED", "APPROVED"])
     pending_tasks = total_tasks - completed_tasks
     task_progress = round((completed_tasks / total_tasks * 100) if total_tasks > 0 else 60.0, 1)
 
-    # Upcoming deadlines
     deadlines = [
         {
             "id": str(t.id),
             "title": t.title,
             "due_date": str(t.due_date),
-            "priority": t.priority,
+            "priority": t.get("priority", "MEDIUM"),
             "status": t.status,
         }
-        for t in intern.tasks if t.status not in ["COMPLETED", "APPROVED"] and t.due_date
+        for t in tasks if t.get("status") not in ["COMPLETED", "APPROVED"] and t.get("due_date")
     ][:4]
 
     if not deadlines:
@@ -80,37 +74,29 @@ def get_intern_dashboard(
             {"id": "demo-task-2", "title": "Database Schema Review with Mentor", "due_date": str(date.today() + timedelta(days=5)), "priority": "MEDIUM", "status": "ASSIGNED"},
         ]
 
-    # Project Status
-    project = db.query(InternProject).filter(InternProject.intern_id == intern.id).first()
+    project = clean_doc(db["intern_projects"].find_one({"intern_id": iid}))
     project_status = project.status if project else "IN_PROGRESS"
     project_title = project.title if project else "Cloud-Native Microservices Implementation"
 
-    # Reports status
-    today = date.today()
-    today_report = db.query(InternDailyReport).filter(
-        InternDailyReport.intern_id == intern.id,
-        InternDailyReport.report_date == today
-    ).first()
+    today_str = date.today().isoformat()
+    today_report = db["intern_daily_reports"].find_one({"intern_id": iid, "report_date": today_str})
+    weekly_reports_count = db["intern_weekly_reports"].count_documents({"intern_id": iid})
 
-    weekly_reports_count = db.query(InternWeeklyReport).filter(InternWeeklyReport.intern_id == intern.id).count()
-
-    # Mentor feedback
-    latest_eval = db.query(InternEvaluation).filter(InternEvaluation.intern_id == intern.id).order_by(InternEvaluation.evaluated_at.desc()).first()
+    latest_eval = clean_doc(db["intern_evaluations"].find_one({"intern_id": iid}, sort=[("evaluated_at", -1)]))
     mentor_feedback = latest_eval.remarks if latest_eval else "Consistently delivering modular and readable code. Keep up the high standard of test coverage!"
 
-    # Certificate Eligibility (Requirements: duration completed, tasks approved, project evaluated, reports submitted)
     is_eligible = (completed_tasks >= 3 or total_tasks == 0) and weekly_reports_count >= 1
 
     return {
         "intern": {
-            "id": str(intern.id),
+            "id": iid,
             "intern_id": intern.intern_id,
             "name": intern.name,
             "email": intern.email,
-            "mobile_no": intern.mobile_no,
-            "department": intern.department or "Software Engineering",
-            "program": intern.program.title if intern.program else "Full Stack Software Engineering Internship",
-            "duration": intern.program.duration if intern.program else "3 Months",
+            "mobile_no": intern.get("mobile_no"),
+            "department": intern.get("department") or "Software Engineering",
+            "program": program.title if program else "Full Stack Software Engineering Internship",
+            "duration": program.duration if program else "3 Months",
             "start_date": str(intern.start_date),
             "end_date": str(intern.end_date),
             "mentor": mentor_name,
@@ -139,58 +125,57 @@ def get_intern_dashboard(
             "mandatory_tasks_done": f"{completed_tasks}/5",
             "final_project_status": project_status,
             "weekly_reports_met": f"{weekly_reports_count}/4",
-        }
+        },
     }
 
 
 @router.get("/profile")
 def get_intern_profile(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
     from app.modules.admissions.models import get_admission_photo_url
-
-    mentor_name = "Technical Mentor"
-    mentor_email = "mentor@zhahitech.com"
-    if intern.mentor and intern.mentor.user:
-        mentor_name = f"{intern.mentor.user.first_name} {intern.mentor.user.last_name}"
-        mentor_email = intern.mentor.user.email
+    _, mentor_user = _get_mentor_and_user(db, intern)
+    program = _get_program(db, intern)
 
     return {
         "id": str(intern.id),
         "intern_id": intern.intern_id,
         "name": intern.name,
         "email": intern.email,
-        "mobile_no": intern.mobile_no or "+91 98765 43210",
-        "department": intern.department or "Engineering",
-        "program_title": intern.program.title if intern.program else "Advanced Software Engineering Internship",
-        "internship_type": intern.program.internship_type if intern.program else "Full-time",
-        "duration": intern.program.duration if intern.program else "3 Months",
+        "mobile_no": intern.get("mobile_no") or "+91 98765 43210",
+        "department": intern.get("department") or "Engineering",
+        "program_title": program.title if program else "Advanced Software Engineering Internship",
+        "internship_type": program.get("internship_type", "Full-time") if program else "Full-time",
+        "duration": program.duration if program else "3 Months",
         "start_date": str(intern.start_date),
         "end_date": str(intern.end_date),
         "status": intern.status,
-        "mentor_name": mentor_name,
-        "mentor_email": mentor_email,
-        "photo_url": get_admission_photo_url(db, user_id=intern.user_id, email=intern.email),
+        "mentor_name": f"{mentor_user.first_name} {mentor_user.last_name}" if mentor_user else "Technical Mentor",
+        "mentor_email": mentor_user.email if mentor_user else "mentor@zhahitech.com",
+        "photo_url": get_admission_photo_url(db, user_id=intern.get("user_id"), email=intern.email),
     }
 
 
 @router.get("/details")
 def get_internship_details(
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
+    _, mentor_user = _get_mentor_and_user(db, intern)
+    program = _get_program(db, intern)
     return {
         "intern_id": intern.intern_id,
-        "title": intern.program.title if intern.program else "Full Stack Software Engineering Internship",
-        "department": intern.department or "Information Technology & AI",
-        "internship_type": intern.program.internship_type if intern.program else "Full-time (On-site / Hybrid)",
-        "duration": intern.program.duration if intern.program else "3 Months",
+        "title": program.title if program else "Full Stack Software Engineering Internship",
+        "department": intern.get("department") or "Information Technology & AI",
+        "internship_type": program.get("internship_type", "Full-time (On-site / Hybrid)") if program else "Full-time (On-site / Hybrid)",
+        "duration": program.duration if program else "3 Months",
         "start_date": str(intern.start_date),
         "end_date": str(intern.end_date),
-        "assigned_mentor": f"{intern.mentor.user.first_name} {intern.mentor.user.last_name}" if intern.mentor and intern.mentor.user else "Assigned Mentor",
+        "assigned_mentor": f"{mentor_user.first_name} {mentor_user.last_name}" if mentor_user else "Assigned Mentor",
         "internship_status": intern.status,
         "learning_objectives": [
-            "Master production-ready RESTful API architecture with FastAPI & PostgreSQL",
+            "Master production-ready RESTful API architecture with FastAPI & MongoDB",
             "Design modern decoupled UI with React, Vite, and TailwindCSS",
             "Follow Agile Git workflow with code reviews and branch management",
             "Implement CI/CD pipeline automation and Dockerized deployments",
@@ -200,17 +185,17 @@ def get_internship_details(
 
 @router.get("/mentor")
 def get_intern_mentor(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    mentor = intern.mentor
-    user = mentor.user if mentor else None
+    iid = str(intern.id)
+    mentor, user = _get_mentor_and_user(db, intern)
+    meetings = clean_docs(list(db["intern_meetings"].find({"intern_id": iid}).sort("meeting_date", -1)))
+    evals = clean_docs(list(db["intern_evaluations"].find({"intern_id": iid}).sort("evaluated_at", -1)))
 
-    # Get scheduled meetings
-    meetings = db.query(InternMeeting).filter(InternMeeting.intern_id == intern.id).order_by(InternMeeting.meeting_date.desc()).all()
-
-    # Get recent evaluations
-    evals = db.query(InternEvaluation).filter(InternEvaluation.intern_id == intern.id).order_by(InternEvaluation.evaluated_at.desc()).all()
+    def _fmt_time(val):
+        t = parse_time(val)
+        return t.strftime("%I:%M %p") if t else str(val or "")
 
     return {
         "mentor": {
@@ -226,10 +211,10 @@ def get_intern_mentor(
             {
                 "id": str(m.id),
                 "date": str(m.meeting_date),
-                "time": m.meeting_time.strftime("%I:%M %p"),
+                "time": _fmt_time(m.meeting_time),
                 "agenda": m.agenda,
                 "status": m.status,
-                "meeting_link": m.meeting_link or "https://meet.google.com/xyz-mentor",
+                "meeting_link": m.get("meeting_link") or "https://meet.google.com/xyz-mentor",
             }
             for m in meetings
         ] or [
@@ -239,8 +224,8 @@ def get_intern_mentor(
         "feedback": [
             {
                 "overall_score": e.overall_score,
-                "remarks": e.remarks,
-                "date": str(e.evaluated_at.date()),
+                "remarks": e.get("remarks"),
+                "date": str(e["evaluated_at"].date()) if isinstance(e.get("evaluated_at"), datetime) else str(e.get("evaluated_at", "")),
             }
             for e in evals
         ] or [
@@ -251,28 +236,27 @@ def get_intern_mentor(
 
 @router.get("/tasks")
 def get_intern_tasks(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    tasks = db.query(InternTask).filter(InternTask.intern_id == intern.id).order_by(InternTask.due_date.asc()).all()
+    tasks = clean_docs(list(db["intern_tasks"].find({"intern_id": str(intern.id)}).sort("due_date", 1)))
     if tasks:
         return [
             {
                 "id": str(t.id),
                 "title": t.title,
-                "description": t.description,
-                "priority": t.priority,
-                "due_date": str(t.due_date) if t.due_date else None,
+                "description": t.get("description"),
+                "priority": t.get("priority", "MEDIUM"),
+                "due_date": str(t["due_date"]) if t.get("due_date") else None,
                 "status": t.status,
-                "submission_link": t.submission_link,
-                "submission_notes": t.submission_notes,
-                "mentor_remarks": t.mentor_remarks,
-                "created_at": str(t.created_at.date()),
+                "submission_link": t.get("submission_link"),
+                "submission_notes": t.get("submission_notes"),
+                "mentor_remarks": t.get("mentor_remarks"),
+                "created_at": str(t["created_at"].date()) if isinstance(t.get("created_at"), datetime) else str(t.get("created_at", "")),
             }
             for t in tasks
         ]
 
-    # Pre-seeded internship tasks
     return [
         {
             "id": "t-1",
@@ -301,7 +285,7 @@ def get_intern_tasks(
         {
             "id": "t-3",
             "title": "API Stress Testing & Database Query Optimization",
-            "description": "Benchmark PostgreSQL connection pooling and test endpoints under concurrent simulated user requests.",
+            "description": "Benchmark MongoDB connection pooling and test endpoints under concurrent simulated user requests.",
             "priority": "MEDIUM",
             "due_date": str(date.today() + timedelta(days=7)),
             "status": "ASSIGNED",
@@ -317,7 +301,7 @@ def get_intern_tasks(
 def update_intern_task_status(
     task_id: str,
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
     new_status = data.get("status")
@@ -326,11 +310,12 @@ def update_intern_task_status(
         raise HTTPException(status_code=400, detail=f"Invalid status change. Allowed: {', '.join(allowed)}")
 
     try:
-        t_uuid = uuid.UUID(task_id)
-        task = db.query(InternTask).filter(InternTask.id == t_uuid, InternTask.intern_id == intern.id).first()
-        if task:
-            task.status = new_status
-            db.commit()
+        t_uuid = str(uuid.UUID(task_id))
+        res = db["intern_tasks"].update_one(
+            {"id": t_uuid, "intern_id": str(intern.id)},
+            {"$set": {"status": new_status, "updated_at": datetime.utcnow()}},
+        )
+        if res.matched_count > 0:
             return {"message": "Task status updated successfully!", "status": new_status}
     except ValueError:
         pass
@@ -342,7 +327,7 @@ def update_intern_task_status(
 def submit_intern_task(
     task_id: str,
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
     submission_link = data.get("submission_link")
@@ -352,14 +337,17 @@ def submit_intern_task(
         raise HTTPException(status_code=400, detail="Submission link or notes required")
 
     try:
-        t_uuid = uuid.UUID(task_id)
-        task = db.query(InternTask).filter(InternTask.id == t_uuid, InternTask.intern_id == intern.id).first()
-        if task:
-            task.submission_link = submission_link
-            task.submission_notes = submission_notes
-            task.status = "SUBMITTED"
-            task.updated_at = datetime.utcnow()
-            db.commit()
+        t_uuid = str(uuid.UUID(task_id))
+        res = db["intern_tasks"].update_one(
+            {"id": t_uuid, "intern_id": str(intern.id)},
+            {"$set": {
+                "submission_link": submission_link,
+                "submission_notes": submission_notes,
+                "status": "SUBMITTED",
+                "updated_at": datetime.utcnow(),
+            }},
+        )
+        if res.matched_count > 0:
             return {"message": "Task submitted for mentor review!", "status": "SUBMITTED"}
     except ValueError:
         pass
@@ -369,24 +357,24 @@ def submit_intern_task(
 
 @router.get("/projects")
 def get_intern_projects(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    projects = db.query(InternProject).filter(InternProject.intern_id == intern.id).all()
+    projects = clean_docs(list(db["intern_projects"].find({"intern_id": str(intern.id)})))
     if projects:
         return [
             {
                 "id": str(p.id),
                 "title": p.title,
-                "description": p.description,
-                "requirements": p.requirements,
-                "technologies": p.technologies,
-                "github_url": p.github_url,
-                "live_demo_url": p.live_demo_url,
+                "description": p.get("description"),
+                "requirements": p.get("requirements"),
+                "technologies": p.get("technologies"),
+                "github_url": p.get("github_url"),
+                "live_demo_url": p.get("live_demo_url"),
                 "status": p.status,
-                "submitted_at": str(p.submitted_at) if p.submitted_at else None,
-                "feedback": p.feedback,
-                "score": p.score,
+                "submitted_at": str(p["submitted_at"]) if p.get("submitted_at") else None,
+                "feedback": p.get("feedback"),
+                "score": p.get("score"),
             }
             for p in projects
         ]
@@ -395,9 +383,9 @@ def get_intern_projects(
         {
             "id": "iproj-1",
             "title": "Enterprise Microservices Architecture & Real-Time Analytics",
-            "description": "Design and build a multi-tenant cloud application with message queues, background workers, and PostgreSQL partitioning.",
+            "description": "Design and build a multi-tenant cloud application with message queues, background workers, and MongoDB aggregation.",
             "requirements": "1. Production Docker containers\n2. CI/CD test automation\n3. Zero data loss during simulated failover\n4. REST API benchmarks",
-            "technologies": "FastAPI, React, PostgreSQL, Docker, Redis",
+            "technologies": "FastAPI, React, MongoDB, Docker, Redis",
             "github_url": "https://github.com/zhahi-intern/enterprise-sms",
             "live_demo_url": "https://sms-demo.zhahitech.com",
             "status": "UNDER_REVIEW",
@@ -411,7 +399,7 @@ def get_intern_projects(
 @router.post("/projects/submit")
 def submit_intern_project(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
     title = data.get("title")
@@ -424,40 +412,48 @@ def submit_intern_project(
     if not title or not github_url:
         raise HTTPException(status_code=400, detail="Project title and GitHub repository URL are required")
 
-    project = db.query(InternProject).filter(InternProject.intern_id == intern.id).first()
-    if not project:
-        project = InternProject(
-            intern_id=intern.id,
-            title=title,
-            description=description,
-            requirements=requirements,
-            technologies=technologies,
-            github_url=github_url,
-            live_demo_url=live_demo_url,
-            status="SUBMITTED",
-            submitted_at=datetime.utcnow()
-        )
-        db.add(project)
+    iid = str(intern.id)
+    existing = db["intern_projects"].find_one({"intern_id": iid})
+    if not existing:
+        db["intern_projects"].insert_one({
+            "id": new_id(),
+            "intern_id": iid,
+            "title": title,
+            "description": description,
+            "requirements": requirements,
+            "technologies": technologies,
+            "github_url": github_url,
+            "live_demo_url": live_demo_url,
+            "status": "SUBMITTED",
+            "submitted_at": datetime.utcnow(),
+            "created_at": datetime.utcnow(),
+        })
     else:
-        project.title = title
-        project.description = description
-        project.requirements = requirements
-        project.technologies = technologies
-        project.github_url = github_url
-        project.live_demo_url = live_demo_url
-        project.status = "SUBMITTED"
-        project.submitted_at = datetime.utcnow()
+        db["intern_projects"].update_one(
+            {"id": existing["id"]},
+            {"$set": {
+                "title": title,
+                "description": description,
+                "requirements": requirements,
+                "technologies": technologies,
+                "github_url": github_url,
+                "live_demo_url": live_demo_url,
+                "status": "SUBMITTED",
+                "submitted_at": datetime.utcnow(),
+            }},
+        )
 
-    db.commit()
     return {"message": "Internship project workspace updated and submitted for evaluation!"}
 
 
 @router.get("/daily-reports")
 def get_intern_daily_reports(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    reports = db.query(InternDailyReport).filter(InternDailyReport.intern_id == intern.id).order_by(InternDailyReport.report_date.desc()).all()
+    reports = clean_docs(list(
+        db["intern_daily_reports"].find({"intern_id": str(intern.id)}).sort("report_date", -1)
+    ))
     if reports:
         return [
             {
@@ -465,23 +461,22 @@ def get_intern_daily_reports(
                 "date": str(r.report_date),
                 "tasks_completed": r.tasks_completed,
                 "work_description": r.work_description,
-                "technologies_used": r.technologies_used,
-                "challenges": r.challenges,
-                "next_day_plan": r.next_day_plan,
+                "technologies_used": r.get("technologies_used"),
+                "challenges": r.get("challenges"),
+                "next_day_plan": r.get("next_day_plan"),
                 "status": r.status,
-                "mentor_remarks": r.mentor_remarks,
+                "mentor_remarks": r.get("mentor_remarks"),
             }
             for r in reports
         ]
 
-    # Pre-seeded daily reports
     return [
         {
             "id": "dr-1",
             "date": str(date.today() - timedelta(days=1)),
-            "tasks_completed": "Completed Alembic migrations and added foreign keys for intern projects",
-            "work_description": "Analyzed schema relations, refactored models, and tested database constraints with PostgreSQL local instance.",
-            "technologies_used": "SQLAlchemy 2.0, Alembic, PostgreSQL",
+            "tasks_completed": "Completed MongoDB schema design and added indexes for intern projects",
+            "work_description": "Analyzed document relations, refactored models, and tested database constraints with MongoDB Atlas.",
+            "technologies_used": "PyMongo, FastAPI, MongoDB",
             "challenges": "Resolving circular import between Auth and Intern modules.",
             "next_day_plan": "Implement frontend layout and responsive navigation.",
             "status": "REVIEWED",
@@ -497,58 +492,57 @@ def get_intern_daily_reports(
             "next_day_plan": "Connect backend review routes.",
             "status": "REVIEWED",
             "mentor_remarks": "Design looks clean.",
-        }
+        },
     ]
 
 
 @router.post("/daily-reports")
 def create_intern_daily_report(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
     tasks_completed = data.get("tasks_completed")
     work_description = data.get("work_description")
-    technologies_used = data.get("technologies_used")
-    challenges = data.get("challenges")
-    next_day_plan = data.get("next_day_plan")
-
     if not tasks_completed or not work_description:
         raise HTTPException(status_code=400, detail="Tasks completed and work description are required")
 
-    report = InternDailyReport(
-        intern_id=intern.id,
-        report_date=date.today(),
-        tasks_completed=tasks_completed,
-        work_description=work_description,
-        technologies_used=technologies_used,
-        challenges=challenges,
-        next_day_plan=next_day_plan,
-        status="SUBMITTED"
-    )
-    db.add(report)
-    db.commit()
+    db["intern_daily_reports"].insert_one(to_mongo({
+        "id": new_id(),
+        "intern_id": str(intern.id),
+        "report_date": date.today(),
+        "tasks_completed": tasks_completed,
+        "work_description": work_description,
+        "technologies_used": data.get("technologies_used"),
+        "challenges": data.get("challenges"),
+        "next_day_plan": data.get("next_day_plan"),
+        "status": "SUBMITTED",
+        "mentor_remarks": None,
+        "created_at": datetime.utcnow(),
+    }))
     return {"message": "Daily report submitted successfully!"}
 
 
 @router.get("/weekly-reports")
 def get_intern_weekly_reports(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    reports = db.query(InternWeeklyReport).filter(InternWeeklyReport.intern_id == intern.id).order_by(InternWeeklyReport.week_number.desc()).all()
+    reports = clean_docs(list(
+        db["intern_weekly_reports"].find({"intern_id": str(intern.id)}).sort("week_number", -1)
+    ))
     if reports:
         return [
             {
                 "id": str(r.id),
                 "week_number": r.week_number,
                 "summary": r.summary,
-                "completed_tasks": r.completed_tasks,
-                "pending_tasks": r.pending_tasks,
-                "progress": r.progress,
-                "learning_outcomes": r.learning_outcomes,
+                "completed_tasks": r.get("completed_tasks"),
+                "pending_tasks": r.get("pending_tasks"),
+                "progress": r.get("progress", 0.0),
+                "learning_outcomes": r.get("learning_outcomes"),
                 "status": r.status,
-                "mentor_feedback": r.mentor_feedback,
+                "mentor_feedback": r.get("mentor_feedback"),
             }
             for r in reports
         ]
@@ -568,45 +562,41 @@ def get_intern_weekly_reports(
         {
             "id": "wr-2",
             "week_number": 2,
-            "summary": "Setup backend PostgreSQL schema and ORM database relationships.",
-            "completed_tasks": "Table creation, foreign keys, index optimization",
+            "summary": "Setup backend MongoDB collections and document relationships.",
+            "completed_tasks": "Collection creation, indexes, aggregation optimization",
             "pending_tasks": "Database seed automation",
             "progress": 50.0,
-            "learning_outcomes": "Deepened understanding of SQLAlchemy DeclarativeBase and UUID primary keys.",
+            "learning_outcomes": "Deepened understanding of PyMongo and UUID primary keys.",
             "status": "REVIEWED",
-            "mentor_feedback": "Great focus on database normalization.",
-        }
+            "mentor_feedback": "Great focus on database design.",
+        },
     ]
 
 
 @router.post("/weekly-reports")
 def create_intern_weekly_report(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
     week_number = int(data.get("week_number", 1))
     summary = data.get("summary")
-    completed_tasks = data.get("completed_tasks")
-    pending_tasks = data.get("pending_tasks")
-    progress = float(data.get("progress", 0))
-    learning_outcomes = data.get("learning_outcomes")
-
     if not summary:
         raise HTTPException(status_code=400, detail="Weekly summary is required")
 
-    report = InternWeeklyReport(
-        intern_id=intern.id,
-        week_number=week_number,
-        summary=summary,
-        completed_tasks=completed_tasks,
-        pending_tasks=pending_tasks,
-        progress=progress,
-        learning_outcomes=learning_outcomes,
-        status="SUBMITTED"
-    )
-    db.add(report)
-    db.commit()
+    db["intern_weekly_reports"].insert_one({
+        "id": new_id(),
+        "intern_id": str(intern.id),
+        "week_number": week_number,
+        "summary": summary,
+        "completed_tasks": data.get("completed_tasks"),
+        "pending_tasks": data.get("pending_tasks"),
+        "progress": float(data.get("progress", 0)),
+        "learning_outcomes": data.get("learning_outcomes"),
+        "status": "SUBMITTED",
+        "mentor_feedback": None,
+        "created_at": datetime.utcnow(),
+    })
     return {"message": "Weekly report submitted successfully!"}
 
 
@@ -618,27 +608,26 @@ def get_intern_resources(
         {"title": "Zhahi Tech Engineering Onboarding Handbook.pdf", "category": "Onboarding", "link": "https://fastapi.tiangolo.com", "description": "Architecture standards, Git branch guidelines, and code of conduct."},
         {"title": "FastAPI Production Best Practices Guide", "category": "Backend", "link": "https://fastapi.tiangolo.com", "description": "Dependency injection, Pydantic schemas, and async handling."},
         {"title": "React 19 & Tailwind Modern Design Patterns", "category": "Frontend", "link": "https://react.dev", "description": "Component structure, custom hooks, and accessibility guidelines."},
-        {"title": "PostgreSQL Performance Tuning & Indexing Cheatsheet", "category": "Database", "link": "https://www.postgresql.org/docs/", "description": "EXPLAIN ANALYZE, composite indexes, and connection pool sizing."},
+        {"title": "MongoDB Performance Tuning & Indexing Cheatsheet", "category": "Database", "link": "https://www.mongodb.com/docs/", "description": "Aggregation pipelines, compound indexes, and connection pool sizing."},
     ]
     return {
-        "resource_access_status": intern.resource_access_status or "LOCKED",
+        "resource_access_status": intern.get("resource_access_status") or "LOCKED",
         "resources": resource_list,
     }
 
 
 @router.post("/resources/request-access")
 def request_intern_resource_access(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
     from app.modules.notifications.services import notify_staff_and_management
-    intern.resource_access_status = "PENDING"
-    db.commit()
+    db["interns"].update_one({"id": str(intern.id)}, {"$set": {"resource_access_status": "PENDING"}})
 
     notify_staff_and_management(
         db,
         title="⚡ Intern Resource Access Request",
-        message=f"Intern {intern.name} ({intern.department or 'Engineering'}) requested access to engineering learning resources.",
+        message=f"Intern {intern.name} ({intern.get('department') or 'Engineering'}) requested access to engineering learning resources.",
         notif_type="resource_request",
         related_id=str(intern.id),
     )
@@ -647,25 +636,26 @@ def request_intern_resource_access(
 
 @router.get("/attendance")
 def get_intern_attendance(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    records = db.query(InternAttendance).filter(InternAttendance.intern_id == intern.id).order_by(InternAttendance.date.desc()).all()
+    iid = str(intern.id)
+    records = clean_docs(list(db["intern_attendance"].find({"intern_id": iid}).sort("date", -1)))
     today = date.today()
-    today_rec = db.query(InternAttendance).filter(InternAttendance.intern_id == intern.id, InternAttendance.date == today).first()
+    today_rec = db["intern_attendance"].find_one({"intern_id": iid, "date": today.isoformat()})
 
-    rec_list = [
-        {
+    rec_list = []
+    for r in records:
+        d_obj = parse_date(r.date)
+        rec_list.append({
             "id": str(r.id),
             "date": str(r.date),
-            "day": r.date.strftime("%A"),
-            "login_time": r.login_time.strftime("%I:%M %p") if r.login_time else "09:30 AM",
-            "logout_time": r.logout_time.strftime("%I:%M %p") if r.logout_time else "06:30 PM",
+            "day": d_obj.strftime("%A") if d_obj else "",
+            "login_time": r["login_time"].strftime("%I:%M %p") if r.get("login_time") else "09:30 AM",
+            "logout_time": r["logout_time"].strftime("%I:%M %p") if r.get("logout_time") else "06:30 PM",
             "status": r.status,
-            "work_mode": r.work_mode,
-        }
-        for r in records
-    ]
+            "work_mode": r.get("work_mode", "Office"),
+        })
 
     if not rec_list:
         for i in range(12):
@@ -692,34 +682,35 @@ def get_intern_attendance(
 @router.post("/attendance/check-in")
 def intern_check_in(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    today = date.today()
-    existing = db.query(InternAttendance).filter(InternAttendance.intern_id == intern.id, InternAttendance.date == today).first()
+    iid = str(intern.id)
+    today_str = date.today().isoformat()
+    existing = db["intern_attendance"].find_one({"intern_id": iid, "date": today_str})
     if existing:
-        return {"message": "You have already logged attendance for today!", "status": existing.status}
+        return {"message": "You have already logged attendance for today!", "status": existing["status"]}
 
-    rec = InternAttendance(
-        intern_id=intern.id,
-        date=today,
-        login_time=datetime.utcnow(),
-        status="PRESENT",
-        work_mode=data.get("work_mode", "Office"),
-        notes=data.get("notes")
-    )
-    db.add(rec)
-    db.commit()
+    db["intern_attendance"].insert_one({
+        "id": new_id(),
+        "intern_id": iid,
+        "date": today_str,
+        "login_time": datetime.utcnow(),
+        "logout_time": None,
+        "status": "PRESENT",
+        "work_mode": data.get("work_mode", "Office"),
+        "notes": data.get("notes"),
+    })
     return {"message": "Check-in successful! Have a productive day."}
 
 
 @router.get("/evaluation")
 def get_intern_evaluation(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    latest = db.query(InternEvaluation).filter(InternEvaluation.intern_id == intern.id).order_by(InternEvaluation.evaluated_at.desc()).first()
-    
+    latest = clean_doc(db["intern_evaluations"].find_one({"intern_id": str(intern.id)}, sort=[("evaluated_at", -1)]))
+
     if latest:
         return {
             "technical_score": latest.technical_score,
@@ -727,8 +718,8 @@ def get_intern_evaluation(
             "problem_solving_score": latest.problem_solving_score,
             "report_submission_score": latest.report_submission_score,
             "overall_score": latest.overall_score,
-            "remarks": latest.remarks,
-            "evaluated_at": str(latest.evaluated_at.date()),
+            "remarks": latest.get("remarks"),
+            "evaluated_at": str(latest["evaluated_at"].date()) if isinstance(latest.get("evaluated_at"), datetime) else str(latest.get("evaluated_at", "")),
         }
 
     return {
@@ -744,19 +735,24 @@ def get_intern_evaluation(
 
 @router.get("/meetings")
 def get_intern_meetings(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
-    meetings = db.query(InternMeeting).filter(InternMeeting.intern_id == intern.id).order_by(InternMeeting.meeting_date.desc()).all()
+    meetings = clean_docs(list(
+        db["intern_meetings"].find({"intern_id": str(intern.id)}).sort("meeting_date", -1)
+    ))
     if meetings:
+        def _fmt_time(val):
+            t = parse_time(val)
+            return t.strftime("%I:%M %p") if t else str(val or "")
         return [
             {
                 "id": str(m.id),
                 "date": str(m.meeting_date),
-                "time": m.meeting_time.strftime("%I:%M %p"),
+                "time": _fmt_time(m.meeting_time),
                 "agenda": m.agenda,
                 "status": m.status,
-                "meeting_link": m.meeting_link,
+                "meeting_link": m.get("meeting_link"),
             }
             for m in meetings
         ]
@@ -780,16 +776,18 @@ def get_intern_feedback(
 
 @router.get("/certificate")
 def get_intern_certificate(
+    db: Database = Depends(get_db),
     intern: Intern = Depends(get_current_intern),
 ):
+    program = _get_program(db, intern)
     cert_id = f"ZH-INT-{intern.intern_id.replace('INT-', '')}-2026"
-    is_approved = bool(intern.is_certificate_approved)
+    is_approved = bool(intern.get("is_certificate_approved"))
     return {
         "certificate_id": cert_id,
         "intern_name": intern.name,
-        "internship_title": intern.program.title if intern.program else "Software Engineering Internship",
-        "department": intern.department or "Engineering",
-        "duration": intern.program.duration if intern.program else "3 Months",
+        "internship_title": program.title if program else "Software Engineering Internship",
+        "department": intern.get("department") or "Engineering",
+        "duration": program.duration if program else "3 Months",
         "start_date": str(intern.start_date),
         "end_date": str(intern.end_date),
         "eligibility_criteria": [
@@ -808,10 +806,12 @@ def get_intern_certificate(
 
 @router.get("/support")
 def get_intern_support_tickets(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tickets = db.query(SupportTicket).filter(SupportTicket.user_id == current_user.id).order_by(SupportTicket.created_at.desc()).all()
+    tickets = clean_docs(list(
+        db["support_tickets"].find({"user_id": str(current_user.id)}).sort("created_at", -1)
+    ))
     return [
         {
             "id": str(t.id),
@@ -820,8 +820,8 @@ def get_intern_support_tickets(
             "message": t.message,
             "priority": t.priority,
             "status": t.status,
-            "resolution_notes": t.resolution_notes,
-            "created_at": str(t.created_at.date()) if t.created_at else None,
+            "resolution_notes": t.get("resolution_notes"),
+            "created_at": str(t["created_at"].date()) if isinstance(t.get("created_at"), datetime) else None,
         }
         for t in tickets
     ]
@@ -830,7 +830,7 @@ def get_intern_support_tickets(
 @router.post("/support")
 def create_intern_support_ticket(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     category = data.get("category", "Internship")
@@ -841,16 +841,18 @@ def create_intern_support_ticket(
     if not subject or not message:
         raise HTTPException(status_code=400, detail="Subject and message are required")
 
-    ticket = SupportTicket(
-        user_id=current_user.id,
-        portal_type="INTERN",
-        category=category,
-        subject=subject,
-        message=message,
-        priority=priority,
-        status="OPEN"
-    )
-    db.add(ticket)
-    db.commit()
-    db.refresh(ticket)
-    return {"message": "Internship support ticket created successfully!", "ticket_id": str(ticket.id)}
+    tid = new_id()
+    db["support_tickets"].insert_one({
+        "id": tid,
+        "user_id": str(current_user.id),
+        "portal_type": "INTERN",
+        "category": category,
+        "subject": subject,
+        "message": message,
+        "priority": priority,
+        "status": "OPEN",
+        "resolution_notes": None,
+        "created_at": datetime.utcnow(),
+        "resolved_at": None,
+    })
+    return {"message": "Internship support ticket created successfully!", "ticket_id": tid}

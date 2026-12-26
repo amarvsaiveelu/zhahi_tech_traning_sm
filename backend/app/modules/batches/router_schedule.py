@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from uuid import UUID
 
 from app.db.database import get_db
@@ -13,7 +13,7 @@ router = APIRouter()
 @router.post("", response_model=schemas_schedule.BatchScheduleResponse)
 def create_schedule(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     schedule_in: schemas_schedule.BatchScheduleCreate,
     current_user: User = Depends(require_permissions(["*"]))
 ):
@@ -23,7 +23,7 @@ def create_schedule(
 @router.get("/{batch_id}")
 def get_batch_schedule(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     batch_id: UUID,
     current_user: User = Depends(get_current_user)
 ):
@@ -33,7 +33,7 @@ def get_batch_schedule(
 @router.put("/{schedule_id}", response_model=schemas_schedule.BatchScheduleResponse)
 def update_schedule(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     schedule_id: UUID,
     schedule_in: schemas_schedule.BatchScheduleUpdate,
     current_user: User = Depends(require_permissions(["*"]))
@@ -44,7 +44,7 @@ def update_schedule(
 @router.delete("/{schedule_id}")
 def delete_schedule(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     schedule_id: UUID,
     current_user: User = Depends(require_permissions(["*"]))
 ):

@@ -1,3 +1,3 @@
-from sqlalchemy.ext.declarative import declarative_base
+from app.db.database import AttrDict, clean_doc, clean_docs, new_id, to_mongo
 
-Base = declarative_base()
+__all__ = ["AttrDict", "clean_doc", "clean_docs", "new_id", "to_mongo"]

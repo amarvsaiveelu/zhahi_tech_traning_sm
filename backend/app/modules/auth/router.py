@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from datetime import timedelta
 from typing import List
 
@@ -14,7 +14,7 @@ router = APIRouter()
 
 @router.post("/login", response_model=schemas.Token)
 def login_access_token(
-    db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()
+    db: Database = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()
 ):
     """
     OAuth2 compatible token login, get an access token for future requests
@@ -41,7 +41,7 @@ def login_access_token(
 
 @router.get("/me", response_model=schemas.User)
 def read_current_user(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
     """
@@ -58,7 +58,7 @@ def read_current_user(
 @router.post("/users", response_model=schemas.User)
 def create_user(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     user_in: schemas.UserCreate,
     current_user: models.User = Depends(require_permissions(["*"])),
 ):
@@ -76,7 +76,7 @@ def create_user(
 
 @router.get("/users", response_model=List[schemas.User])
 def read_users(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     skip: int = 0,
     limit: int = 100,
     current_user: models.User = Depends(require_permissions(["*"])),
@@ -90,7 +90,7 @@ def read_users(
 @router.post("/change-password")
 def change_password(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
     """
@@ -106,7 +106,9 @@ def change_password(
     if not security.verify_password(current_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect current password")
     
-    current_user.hashed_password = security.get_password_hash(new_password)
-    db.commit()
+    db["users"].update_one(
+        {"id": str(current_user.id)},
+        {"$set": {"hashed_password": security.get_password_hash(new_password)}},
+    )
     return {"message": "Password updated successfully"}
 

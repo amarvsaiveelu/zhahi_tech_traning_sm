@@ -1,47 +1,45 @@
-from datetime import date
-from typing import List, Optional
+from datetime import date, datetime
+from typing import List
 from uuid import UUID
-from sqlalchemy.orm import Session
+from pymongo.database import Database
+from app.db.database import clean_doc, clean_docs, new_id, to_mongo
 from app.modules.batches.models_report import BatchDailyReport
-from app.modules.batches.models import Batch
-from app.modules.staff.models import Staff
 
 
-def create_report(db: Session, batch_id: UUID, staff_id: UUID, topics_covered: str, report_date: date = None) -> BatchDailyReport:
-    report = BatchDailyReport(
-        batch_id=batch_id,
-        staff_id=staff_id,
-        date=report_date or date.today(),
-        topics_covered=topics_covered,
-    )
-    db.add(report)
-    db.commit()
-    db.refresh(report)
-    return report
+def create_report(db: Database, batch_id: UUID, staff_id: UUID, topics_covered: str, report_date: date = None) -> BatchDailyReport:
+    doc = to_mongo({
+        "id": new_id(),
+        "batch_id": str(batch_id),
+        "staff_id": str(staff_id),
+        "date": report_date or date.today(),
+        "topics_covered": topics_covered,
+        "created_at": datetime.utcnow(),
+    })
+    db["batch_daily_reports"].insert_one(doc)
+    return clean_doc(doc)
 
 
-def get_reports_for_batch(db: Session, batch_id: UUID, report_date: date = None) -> List[BatchDailyReport]:
-    q = db.query(BatchDailyReport).filter(BatchDailyReport.batch_id == batch_id)
+def get_reports_for_batch(db: Database, batch_id: UUID, report_date: date = None) -> List[BatchDailyReport]:
+    q: dict = {"batch_id": str(batch_id)}
     if report_date:
-        q = q.filter(BatchDailyReport.date == report_date)
-    return q.order_by(BatchDailyReport.date.desc()).all()
+        q["date"] = report_date.isoformat()
+    return clean_docs(list(db["batch_daily_reports"].find(q).sort("date", -1)))
 
 
-def get_all_reports(db: Session, staff_id: UUID = None, date_from: date = None, date_to: date = None) -> List[BatchDailyReport]:
-    q = db.query(BatchDailyReport)
+def get_all_reports(db: Database, staff_id: UUID = None, date_from: date = None, date_to: date = None) -> List[BatchDailyReport]:
+    q: dict = {}
     if staff_id:
-        q = q.filter(BatchDailyReport.staff_id == staff_id)
-    if date_from:
-        q = q.filter(BatchDailyReport.date >= date_from)
-    if date_to:
-        q = q.filter(BatchDailyReport.date <= date_to)
-    return q.order_by(BatchDailyReport.date.desc()).all()
+        q["staff_id"] = str(staff_id)
+    if date_from or date_to:
+        date_q: dict = {}
+        if date_from:
+            date_q["$gte"] = date_from.isoformat()
+        if date_to:
+            date_q["$lte"] = date_to.isoformat()
+        q["date"] = date_q
+    return clean_docs(list(db["batch_daily_reports"].find(q).sort("date", -1)))
 
 
-def delete_report(db: Session, report_id: UUID) -> bool:
-    report = db.query(BatchDailyReport).filter(BatchDailyReport.id == report_id).first()
-    if not report:
-        return False
-    db.delete(report)
-    db.commit()
-    return True
+def delete_report(db: Database, report_id: UUID) -> bool:
+    res = db["batch_daily_reports"].delete_one({"id": str(report_id)})
+    return res.deleted_count > 0

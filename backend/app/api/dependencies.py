@@ -2,7 +2,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
 from pydantic import ValidationError
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from app.core.config import settings
 from app.db.database import get_db
 from app.modules.auth import models, schemas, services
@@ -13,7 +13,7 @@ oauth2_scheme = OAuth2PasswordBearer(
 )
 
 def get_current_user(
-    db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)
+    db: Database = Depends(get_db), token: str = Depends(oauth2_scheme)
 ) -> models.User:
     try:
         payload = jwt.decode(

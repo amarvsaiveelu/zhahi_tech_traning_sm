@@ -1,17 +1,9 @@
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
-from sqlalchemy import func
-from datetime import date
+from pymongo.database import Database
 from app.db.database import get_db
 from app.modules.auth.models import User
 from app.api.dependencies import get_current_user
 from app.modules.ai import schemas, services
-from app.modules.staff.models import Staff
-from app.modules.staff.models_task import Task
-from app.modules.attendance.models import Attendance
-from app.modules.students.models import Student
-from app.modules.courses.models import Course
-from app.modules.batches.models import Batch, batch_student
 
 router = APIRouter()
 
@@ -19,7 +11,7 @@ router = APIRouter()
 @router.post("/chat", response_model=schemas.ChatResponse)
 def ai_chat(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     request: schemas.ChatRequest,
     current_user: User = Depends(get_current_user),
 ):
@@ -120,7 +112,7 @@ def get_quick_actions(
 
 @router.get("/context", response_model=schemas.SystemContextResponse)
 def get_system_context(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     ctx = services._gather_system_context(db)

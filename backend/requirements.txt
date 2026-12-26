@@ -13,3 +13,6 @@ httpx
 alembic
 openpyxl
 google-generativeai
+pillow
+pypdf
+imageio-ffmpeg

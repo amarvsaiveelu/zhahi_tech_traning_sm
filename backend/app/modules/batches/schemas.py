@@ -42,3 +42,23 @@ class Batch(BatchBase):
 
 class EnrollStudents(BaseModel):
     student_ids: List[UUID]
+
+
+class VenueBase(BaseModel):
+    name: str
+
+
+class VenueCreate(VenueBase):
+    pass
+
+
+class VenueUpdate(VenueBase):
+    pass
+
+
+class VenueOut(VenueBase):
+    id: int
+    is_active: bool = True
+
+    class Config:
+        from_attributes = True

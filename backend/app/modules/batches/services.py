@@ -1,80 +1,77 @@
-import uuid
 from typing import List, Optional
-from sqlalchemy.orm import Session
-from app.modules.batches.models import Batch, batch_student
+from pymongo.database import Database
+from app.db.database import clean_doc, clean_docs, new_id, to_mongo
+from app.modules.batches.models import Batch
 from app.modules.batches.schemas import BatchCreate, BatchUpdate
 from app.modules.students.models import Student
 
-def get_batches(db: Session, skip: int = 0, limit: int = 100) -> List[Batch]:
-    return db.query(Batch).offset(skip).limit(limit).all()
 
-def get_batch(db: Session, batch_id) -> Optional[Batch]:
-    return db.query(Batch).filter(Batch.id == batch_id).first()
+def get_batches(db: Database, skip: int = 0, limit: int = 100) -> List[Batch]:
+    return clean_docs(list(db["batches"].find().skip(skip).limit(limit)))
 
-def create_batch(db: Session, batch_in: BatchCreate) -> Batch:
-    batch = Batch(**batch_in.model_dump())
-    db.add(batch)
-    db.commit()
-    db.refresh(batch)
-    return batch
 
-def update_batch(db: Session, db_batch: Batch, batch_in: BatchUpdate) -> Batch:
-    update_data = batch_in.model_dump(exclude_unset=True)
-    for field, value in update_data.items():
-        setattr(db_batch, field, value)
-    db.add(db_batch)
-    db.commit()
-    db.refresh(db_batch)
-    return db_batch
+def get_batch(db: Database, batch_id) -> Optional[Batch]:
+    return clean_doc(db["batches"].find_one({"id": str(batch_id)}))
 
-def delete_batch(db: Session, batch_id) -> bool:
-    batch = get_batch(db, batch_id)
+
+def create_batch(db: Database, batch_in: BatchCreate) -> Batch:
+    doc = to_mongo(batch_in.model_dump())
+    doc["id"] = new_id()
+    doc["student_ids"] = []
+    db["batches"].insert_one(doc)
+    return clean_doc(doc)
+
+
+def update_batch(db: Database, db_batch: Batch, batch_in: BatchUpdate) -> Batch:
+    update_data = to_mongo(batch_in.model_dump(exclude_unset=True))
+    if update_data:
+        db["batches"].update_one({"id": str(db_batch["id"])}, {"$set": update_data})
+    return get_batch(db, db_batch["id"])
+
+
+def delete_batch(db: Database, batch_id) -> bool:
+    bid = str(batch_id)
+    batch = get_batch(db, bid)
     if not batch:
         return False
 
-    from app.modules.attendance.models import Attendance
-    from app.modules.batches.models_schedule import BatchSchedule
-    from app.modules.batches.models_report import BatchDailyReport
-    from app.modules.students.models_portal import CourseMaterial, StudentAssignment, StudentAssessment
-    from app.modules.internships.models import Intern
+    db["interns"].update_many({"batch_id": bid}, {"$set": {"batch_id": None}})
+    db["attendance"].delete_many({"batch_id": bid})
+    db["batch_schedules"].delete_many({"batch_id": bid})
+    db["batch_daily_reports"].delete_many({"batch_id": bid})
+    db["course_materials"].update_many({"batch_id": bid}, {"$set": {"batch_id": None}})
+    db["student_assignments"].update_many({"batch_id": bid}, {"$set": {"batch_id": None}})
+    db["student_assessments"].update_many({"batch_id": bid}, {"$set": {"batch_id": None}})
 
-    # 1. Remove student enrollments and unlink interns
-    db.execute(batch_student.delete().where(batch_student.c.batch_id == batch.id))
-    db.query(Intern).filter(Intern.batch_id == batch.id).update({Intern.batch_id: None})
-
-    # 2. Remove batch attendance records
-    db.query(Attendance).filter(Attendance.batch_id == batch.id).delete()
-
-    # 3. Remove schedules and daily reports
-    db.query(BatchSchedule).filter(BatchSchedule.batch_id == batch.id).delete()
-    db.query(BatchDailyReport).filter(BatchDailyReport.batch_id == batch.id).delete()
-
-    # 4. Disassociate portal materials / assignments / assessments
-    db.query(CourseMaterial).filter(CourseMaterial.batch_id == batch.id).update({CourseMaterial.batch_id: None})
-    db.query(StudentAssignment).filter(StudentAssignment.batch_id == batch.id).update({StudentAssignment.batch_id: None})
-    db.query(StudentAssessment).filter(StudentAssessment.batch_id == batch.id).update({StudentAssessment.batch_id: None})
-
-    db.delete(batch)
-    db.commit()
+    db["batches"].delete_one({"id": bid})
     return True
 
-def enroll_students(db: Session, batch_id, student_ids: List) -> Batch:
-    batch = get_batch(db, batch_id)
+
+def enroll_students(db: Database, batch_id, student_ids: List) -> Optional[Batch]:
+    bid = str(batch_id)
+    batch = get_batch(db, bid)
     if not batch:
         return None
-    # Full replace: set batch.students to exactly the selected list
-    selected = []
-    for sid in student_ids:
-        student = db.query(Student).filter(Student.id == sid).first()
-        if student:
-            selected.append(student)
-    batch.students = selected
-    db.commit()
-    db.refresh(batch)
-    return batch
+    str_ids = [str(sid) for sid in student_ids]
+    valid_students = list(db["students"].find({"id": {"$in": str_ids}}, {"id": 1}))
+    valid_ids = [str(s["id"]) for s in valid_students]
+    db["batches"].update_one({"id": bid}, {"$set": {"student_ids": valid_ids}})
+    return get_batch(db, bid)
 
-def get_batch_students(db: Session, batch_id) -> List[Student]:
+
+def get_batch_students(db: Database, batch_id) -> List[Student]:
     batch = get_batch(db, batch_id)
     if not batch:
         return []
-    return batch.students
+    student_ids = [str(s) for s in (batch.get("student_ids") or [])]
+    if not student_ids:
+        return []
+    students = clean_docs(list(db["students"].find({"id": {"$in": student_ids}})))
+    user_ids = [str(st["user_id"]) for st in students if st.get("user_id")]
+    user_map = {
+        str(u["id"]): u
+        for u in clean_docs(list(db["users"].find({"id": {"$in": user_ids}})))
+    } if user_ids else {}
+    for st in students:
+        st["user"] = user_map.get(str(st.get("user_id")))
+    return students

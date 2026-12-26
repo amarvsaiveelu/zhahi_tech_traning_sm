@@ -1,142 +1,124 @@
+import re
 import uuid
 from datetime import date, datetime, timedelta
-from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from pymongo.database import Database
 
-from app.db.database import get_db
+from app.db.database import clean_doc, clean_docs, get_db, new_id, parse_date, parse_time, to_mongo
 from app.modules.auth.models import User
 from app.modules.students.models import Student
-from app.modules.students.models_fee import FeePayment
-from app.modules.students.models_leave import StudentLeave
-from app.modules.students.models_portal import (
-    CourseMaterial,
-    StudentAssignment,
-    StudentAssignmentSubmission,
-    StudentProject,
-    StudentAssessment,
-    StudentAssessmentResult,
-    SupportTicket,
-)
-from app.modules.courses.models import Course
-from app.modules.batches.models import Batch, batch_student
-from app.modules.batches.models_schedule import BatchSchedule
-from app.modules.attendance.models import Attendance
-from app.modules.notifications.models import Notification
 from app.api.dependencies import get_current_user, require_roles
 
 router = APIRouter()
 
-# Dependency to get currently logged in Student record
+
 def get_current_student(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["Student", "SuperAdmin"]))
 ) -> Student:
-    student = db.query(Student).filter(Student.user_id == current_user.id).first()
+    student = clean_doc(db["students"].find_one({"user_id": str(current_user.id)}))
     if not student:
-        # If SuperAdmin testing or no student record linked to user
-        student = db.query(Student).filter(Student.email == current_user.email).first()
-    if not student:
-        # Fallback to first active student if admin testing
-        if current_user.role and current_user.role.name == "SuperAdmin":
-            student = db.query(Student).first()
+        student = clean_doc(db["students"].find_one({"email": current_user.email}))
+    if not student and current_user.role and current_user.role.name == "SuperAdmin":
+        student = clean_doc(db["students"].find_one())
     if not student:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Student profile not found for this account"
+            detail="Student profile not found for this account",
         )
     return student
 
 
+def _fmt_time(val) -> str:
+    t = parse_time(val)
+    return t.strftime("%I:%M %p") if t else str(val or "")
+
+
 @router.get("/dashboard")
 def get_student_dashboard(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
     current_user: User = Depends(get_current_user),
 ):
-    # 1. Course & Batch Info
+    sid = str(student.id)
+
     course = None
-    if student.course_name:
-        course = db.query(Course).filter(Course.name.ilike(f"%{student.course_name}%")).first()
-    
+    if student.get("course_name"):
+        course = clean_doc(db["courses"].find_one({
+            "name": {"$regex": re.escape(student["course_name"]), "$options": "i"}
+        }))
+
     batch = None
-    if student.batch:
-        batch = db.query(Batch).filter(Batch.name.ilike(f"%{student.batch}%")).first()
+    if student.get("batch"):
+        batch = clean_doc(db["batches"].find_one({
+            "name": {"$regex": re.escape(student["batch"]), "$options": "i"}
+        }))
 
     trainer_name = "Assigned Faculty"
-    if batch and batch.trainer and batch.trainer.user:
-        trainer_name = f"{batch.trainer.user.first_name} {batch.trainer.user.last_name}"
+    if batch and batch.get("staff_id"):
+        staff = clean_doc(db["staff"].find_one({"id": str(batch["staff_id"])}))
+        if staff and staff.get("user_id"):
+            u = clean_doc(db["users"].find_one({"id": str(staff["user_id"])}))
+            if u:
+                trainer_name = f"{u.first_name} {u.last_name}"
 
-    # 2. Attendance Stats
-    total_att = db.query(Attendance).filter(Attendance.student_id == student.id).count()
-    present_att = db.query(Attendance).filter(
-        Attendance.student_id == student.id, Attendance.status == "PRESENT"
-    ).count()
+    total_att = db["attendance"].count_documents({"student_id": sid})
+    present_att = db["attendance"].count_documents({"student_id": sid, "status": "PRESENT"})
     att_pct = round((present_att / total_att * 100) if total_att > 0 else 92.5, 1)
 
-    # 3. Fees Summary
-    total_fees = student.total_fees or (course.fees if course else 25000.0)
-    paid_fees = student.paid_fees or 0.0
+    total_fees = student.get("total_fees") or (course["fees"] if course else 25000.0)
+    paid_fees = student.get("paid_fees") or 0.0
     pending_fees = max(total_fees - paid_fees, 0.0)
 
-    # 4. Upcoming classes / schedules
     upcoming_classes = []
     if batch:
-        schedules = db.query(BatchSchedule).filter(BatchSchedule.batch_id == batch.id).all()
+        schedules = clean_docs(list(db["batch_schedules"].find({"batch_id": str(batch["id"])})))
         for sc in schedules:
             upcoming_classes.append({
                 "day": sc.day_of_week,
                 "subject": sc.subject,
-                "time": f"{sc.start_time.strftime('%I:%M %p')} - {sc.end_time.strftime('%I:%M %p')}",
-                "room": sc.room or "Lab 1",
+                "time": f"{_fmt_time(sc.start_time)} - {_fmt_time(sc.end_time)}",
+                "room": sc.get("room") or "Lab 1",
             })
     if not upcoming_classes:
         upcoming_classes = [
-            {"day": "Monday - Friday", "subject": student.course_name or "Core Curriculum", "time": student.time or "10:00 AM - 01:00 PM", "room": "Lab 2"},
+            {"day": "Monday - Friday", "subject": student.get("course_name") or "Core Curriculum", "time": student.get("time") or "10:00 AM - 01:00 PM", "room": "Lab 2"},
             {"day": "Saturday", "subject": "Project Mentorship & Code Review", "time": "10:00 AM - 12:00 PM", "room": "Main Hall"},
         ]
 
-    # 5. Recent notifications
-    notifications = (
-        db.query(Notification)
-        .filter(Notification.user_id == current_user.id)
-        .order_by(Notification.created_at.desc())
-        .limit(5)
-        .all()
-    )
+    notifications = clean_docs(list(
+        db["notifications"].find({"user_id": str(current_user.id)}).sort("created_at", -1).limit(5)
+    ))
 
-    # 6. Upcoming Assessments
-    assessments = db.query(StudentAssessment).order_by(StudentAssessment.assessment_date.desc()).limit(3).all()
+    assessments = clean_docs(list(
+        db["student_assessments"].find().sort("assessment_date", -1).limit(3)
+    ))
     upcoming_assessments = [
         {
             "id": str(a.id),
             "title": a.title,
             "date": str(a.assessment_date),
-            "duration": f"{a.duration_minutes} mins",
-            "total_marks": a.total_marks,
+            "duration": f"{a.get('duration_minutes', 60)} mins",
+            "total_marks": a.get("total_marks", 100),
         }
         for a in assessments
     ]
     if not upcoming_assessments:
         upcoming_assessments = [
-            {"id": "demo-1", "title": f"Mid-Term Assessment: {student.course_name}", "date": str(date.today() + timedelta(days=5)), "duration": "60 mins", "total_marks": 100},
+            {"id": "demo-1", "title": f"Mid-Term Assessment: {student.get('course_name')}", "date": str(date.today() + timedelta(days=5)), "duration": "60 mins", "total_marks": 100},
             {"id": "demo-2", "title": "Practical Coding Evaluation", "date": str(date.today() + timedelta(days=14)), "duration": "90 mins", "total_marks": 100},
         ]
 
-    # Course Progress Calculation
-    progress_pct = 68.0  # Default progress based on duration
-
     return {
         "student": {
-            "id": str(student.id),
-            "student_id": f"STU-{str(student.id)[:8].upper()}",
+            "id": sid,
+            "student_id": f"STU-{sid[:8].upper()}",
             "name": student.name,
             "email": student.email,
             "mobile_no": student.mobile_no,
-            "enrolled_course": student.course_name or "Full Stack Development",
+            "enrolled_course": student.get("course_name") or "Full Stack Development",
             "course_duration": f"{course.duration_weeks} Weeks" if course else "12 Weeks",
-            "batch": student.batch or "Batch A",
+            "batch": student.get("batch") or "Batch A",
             "trainer": trainer_name,
             "status": student.status,
             "joining_date": str(student.joining_date),
@@ -146,7 +128,7 @@ def get_student_dashboard(
             "present": present_att if total_att > 0 else 37,
             "percentage": att_pct,
         },
-        "progress_percentage": progress_pct,
+        "progress_percentage": 68.0,
         "fees": {
             "total_fees": total_fees,
             "paid_fees": paid_fees,
@@ -163,57 +145,57 @@ def get_student_dashboard(
 
 @router.get("/profile")
 def get_student_profile(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
     from app.modules.admissions.models import get_admission_photo_url
+    sid = str(student.id)
 
     return {
-        "id": str(student.id),
-        "student_id": f"STU-{str(student.id)[:8].upper()}",
+        "id": sid,
+        "student_id": f"STU-{sid[:8].upper()}",
         "name": student.name,
         "email": student.email,
         "mobile_no": student.mobile_no,
         "date_of_birth": str(student.date_of_birth),
-        "qualification": student.qualification or "Bachelor's Degree",
-        "institute_name": student.institute_name or "Anna University",
-        "year_of_completion": student.year_of_completion,
+        "qualification": student.get("qualification") or "Bachelor's Degree",
+        "institute_name": student.get("institute_name") or "Anna University",
+        "year_of_completion": student.get("year_of_completion"),
         "address": student.address,
         "joining_date": str(student.joining_date),
         "course_name": student.course_name,
         "batch": student.batch,
         "mode": student.mode,
-        "time": student.time,
+        "time": student.get("time"),
         "status": student.status,
-        "payment_type": student.payment_type,
-        "certificate_no": student.certificate_no or f"CERT-{str(student.id)[:8].upper()}",
-        "issue_date": str(student.issue_date) if student.issue_date else None,
-        "photo_url": get_admission_photo_url(db, user_id=student.user_id, email=student.email),
+        "payment_type": student.get("payment_type"),
+        "certificate_no": student.get("certificate_no") or f"CERT-{sid[:8].upper()}",
+        "issue_date": str(student["issue_date"]) if student.get("issue_date") else None,
+        "photo_url": get_admission_photo_url(db, user_id=student.get("user_id"), email=student.email),
     }
 
 
 @router.get("/courses")
 def get_student_courses(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    all_courses = db.query(Course).all()
-    # Enrolled course
+    all_courses = clean_docs(list(db["courses"].find()))
     enrolled = [
         {
             "id": c.id,
             "name": c.name,
-            "description": c.description or "Comprehensive career-focused training with hands-on projects and industry guidance.",
+            "description": c.get("description") or "Comprehensive career-focused training with hands-on projects and industry guidance.",
             "duration_weeks": c.duration_weeks,
             "fees": c.fees,
-            "is_enrolled": c.name.lower() in (student.course_name or "").lower() or (student.course_name or "").lower() in c.name.lower(),
+            "is_enrolled": c.name.lower() in (student.get("course_name") or "").lower() or (student.get("course_name") or "").lower() in c.name.lower(),
             "modules": [
                 {"module_number": 1, "title": "Core Foundations & Setup", "status": "COMPLETED", "duration": "2 Weeks"},
                 {"module_number": 2, "title": "Modern Frontend Development", "status": "COMPLETED", "duration": "4 Weeks"},
                 {"module_number": 3, "title": "Backend Architecture & APIs", "status": "IN_PROGRESS", "duration": "4 Weeks"},
                 {"module_number": 4, "title": "Database Optimization & Production", "status": "PENDING", "duration": "2 Weeks"},
             ],
-            "progress": 70 if (c.name.lower() in (student.course_name or "").lower()) else 0,
+            "progress": 70 if (c.name.lower() in (student.get("course_name") or "").lower()) else 0,
         }
         for c in all_courses
     ]
@@ -222,36 +204,40 @@ def get_student_courses(
 
 @router.get("/batch")
 def get_student_batch(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
     batch = None
-    if student.batch:
-        batch = db.query(Batch).filter(Batch.name.ilike(f"%{student.batch}%")).first()
+    if student.get("batch"):
+        batch = clean_doc(db["batches"].find_one({
+            "name": {"$regex": re.escape(student["batch"]), "$options": "i"}
+        }))
     if not batch:
-        batch = db.query(Batch).first()
+        batch = clean_doc(db["batches"].find_one())
 
     trainer_name = "Zhahi Tech Faculty"
     trainer_email = "faculty@zhahitech.com"
-    if batch and batch.trainer and batch.trainer.user:
-        trainer_name = f"{batch.trainer.user.first_name} {batch.trainer.user.last_name}"
-        trainer_email = batch.trainer.user.email
+    if batch and batch.get("staff_id"):
+        staff = clean_doc(db["staff"].find_one({"id": str(batch["staff_id"])}))
+        if staff and staff.get("user_id"):
+            u = clean_doc(db["users"].find_one({"id": str(staff["user_id"])}))
+            if u:
+                trainer_name = f"{u.first_name} {u.last_name}"
+                trainer_email = u.email
 
-    classmates_count = 0
-    if batch:
-        classmates_count = db.query(func.count(batch_student.c.student_id)).filter(batch_student.c.batch_id == batch.id).scalar() or 0
+    classmates_count = len(batch.get("student_ids") or []) if batch else 0
     if classmates_count == 0:
-        classmates_count = db.query(Student).filter(Student.batch == student.batch).count() or 18
+        classmates_count = db["students"].count_documents({"batch": student.get("batch")}) or 18
 
     return {
-        "batch_name": batch.name if batch else (student.batch or "Regular Batch 2026"),
+        "batch_name": batch.name if batch else (student.get("batch") or "Regular Batch 2026"),
         "course": student.course_name,
         "trainer": trainer_name,
         "trainer_email": trainer_email,
         "start_date": str(batch.start_date) if batch else str(student.joining_date),
         "end_date": str(batch.end_date) if batch else str(date.today() + timedelta(days=60)),
         "mode": student.mode or "Offline",
-        "timing": student.time or "10:00 AM - 01:00 PM",
+        "timing": student.get("time") or "10:00 AM - 01:00 PM",
         "total_enrolled": classmates_count,
         "max_capacity": batch.max_students if batch else 30,
     }
@@ -259,16 +245,18 @@ def get_student_batch(
 
 @router.get("/timetable")
 def get_student_timetable(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
     batch = None
-    if student.batch:
-        batch = db.query(Batch).filter(Batch.name.ilike(f"%{student.batch}%")).first()
-    
+    if student.get("batch"):
+        batch = clean_doc(db["batches"].find_one({
+            "name": {"$regex": re.escape(student["batch"]), "$options": "i"}
+        }))
+
     schedules = []
     if batch:
-        schedules = db.query(BatchSchedule).filter(BatchSchedule.batch_id == batch.id).all()
+        schedules = clean_docs(list(db["batch_schedules"].find({"batch_id": str(batch["id"])})))
 
     if schedules:
         return [
@@ -276,14 +264,13 @@ def get_student_timetable(
                 "id": str(s.id),
                 "day": s.day_of_week,
                 "subject": s.subject,
-                "start_time": s.start_time.strftime("%I:%M %p"),
-                "end_time": s.end_time.strftime("%I:%M %p"),
-                "room": s.room or "Lab 1",
+                "start_time": _fmt_time(s.start_time),
+                "end_time": _fmt_time(s.end_time),
+                "room": s.get("room") or "Lab 1",
             }
             for s in schedules
         ]
-    
-    # Default weekly schedule structure
+
     return [
         {"day": "Monday", "subject": "Theory & Conceptual Architecture", "start_time": "10:00 AM", "end_time": "01:00 PM", "room": "Lab 1"},
         {"day": "Tuesday", "subject": "Hands-on Lab & Code Implementation", "start_time": "10:00 AM", "end_time": "01:00 PM", "room": "Lab 1"},
@@ -296,31 +283,32 @@ def get_student_timetable(
 
 @router.get("/attendance")
 def get_student_attendance(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    records = db.query(Attendance).filter(Attendance.student_id == student.id).order_by(Attendance.date.desc()).all()
+    records = clean_docs(list(
+        db["attendance"].find({"student_id": str(student.id)}).sort("date", -1)
+    ))
     total = len(records)
     present = sum(1 for r in records if r.status == "PRESENT")
     absent = sum(1 for r in records if r.status == "ABSENT")
     late = sum(1 for r in records if r.status == "LATE")
 
-    att_list = [
-        {
+    att_list = []
+    for r in records:
+        d_obj = parse_date(r.date)
+        att_list.append({
             "id": str(r.id),
             "date": str(r.date),
             "status": r.status,
-            "day": r.date.strftime("%A"),
-        }
-        for r in records
-    ]
+            "day": d_obj.strftime("%A") if d_obj else "",
+        })
 
-    # If no attendance records yet, provide recent records for demonstration
     if not att_list:
         base_date = date.today()
         for i in range(15):
             d = base_date - timedelta(days=i)
-            if d.weekday() < 5:  # Monday to Friday
+            if d.weekday() < 5:
                 st = "PRESENT" if i % 7 != 3 else "ABSENT"
                 att_list.append({"id": f"demo-att-{i}", "date": str(d), "status": st, "day": d.strftime("%A")})
         total = len(att_list)
@@ -343,46 +331,44 @@ def get_student_attendance(
 
 @router.get("/materials")
 def get_student_materials(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    materials = db.query(CourseMaterial).order_by(CourseMaterial.created_at.desc()).all()
+    materials = clean_docs(list(db["course_materials"].find().sort("created_at", -1)))
     if materials:
         mat_list = [
             {
                 "id": str(m.id),
                 "title": m.title,
-                "description": m.description,
-                "type": m.material_type,
+                "description": m.get("description"),
+                "type": m.get("material_type", "PDF"),
                 "file_url": m.file_url,
-                "file_size": f"{m.file_size_mb} MB" if m.file_size_mb else "PDF Document",
-                "created_at": str(m.created_at.date()),
+                "file_size": f"{m['file_size_mb']} MB" if m.get("file_size_mb") else "PDF Document",
+                "created_at": str(m["created_at"].date()) if isinstance(m.get("created_at"), datetime) else str(m.get("created_at", "")),
             }
             for m in materials
         ]
     else:
-        # Pre-seeded curriculum materials
         mat_list = [
             {"id": "mat-1", "title": "Module 1: React & Modern Architecture Guide.pdf", "description": "Complete lecture notes, hooks overview, and best practices.", "type": "PDF", "file_url": "#", "file_size": "4.2 MB", "created_at": "2026-11-01"},
-            {"id": "mat-2", "title": "FastAPI & PostgreSQL Backend Mastery.pdf", "description": "Production database setup, SQLAlchemy 2.0 ORM patterns and JWT auth.", "type": "PDF", "file_url": "#", "file_size": "6.8 MB", "created_at": "2026-11-08"},
+            {"id": "mat-2", "title": "FastAPI & MongoDB Backend Mastery.pdf", "description": "Production database setup, PyMongo patterns and JWT auth.", "type": "PDF", "file_url": "#", "file_size": "6.8 MB", "created_at": "2026-11-08"},
             {"id": "mat-3", "title": "REST API Design & Security Checklists", "description": "Industry reference standards for OpenAPI 3.0 and OAuth2 token handling.", "type": "DOCUMENT", "file_url": "#", "file_size": "1.5 MB", "created_at": "2026-11-12"},
             {"id": "mat-4", "title": "Session Recording: Full-Stack Integration Walkthrough", "description": "Video walkthrough on connecting React Vite frontend with FastAPI endpoints.", "type": "VIDEO_LINK", "file_url": "https://youtube.com", "file_size": "Streaming Link", "created_at": "2026-11-15"},
         ]
 
     return {
-        "resource_access_status": student.resource_access_status or "LOCKED",
+        "resource_access_status": student.get("resource_access_status") or "LOCKED",
         "materials": mat_list,
     }
 
 
 @router.post("/materials/request-access")
 def request_student_material_access(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
     from app.modules.notifications.services import notify_staff_and_management
-    student.resource_access_status = "PENDING"
-    db.commit()
+    db["students"].update_one({"id": str(student.id)}, {"$set": {"resource_access_status": "PENDING"}})
 
     notify_staff_and_management(
         db,
@@ -396,35 +382,37 @@ def request_student_material_access(
 
 @router.get("/assignments")
 def get_student_assignments(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    assignments = db.query(StudentAssignment).order_by(StudentAssignment.due_date.desc()).all()
-    submissions = {s.assignment_id: s for s in db.query(StudentAssignmentSubmission).filter(StudentAssignmentSubmission.student_id == student.id).all()}
+    assignments = clean_docs(list(db["student_assignments"].find().sort("due_date", -1)))
+    submissions = {
+        str(s["assignment_id"]): s
+        for s in clean_docs(list(db["student_assignment_submissions"].find({"student_id": str(student.id)})))
+    }
 
     results = []
     for a in assignments:
-        sub = submissions.get(a.id)
+        sub = submissions.get(str(a.id))
         results.append({
             "id": str(a.id),
             "title": a.title,
             "description": a.description,
             "due_date": str(a.due_date),
-            "max_marks": a.max_marks,
+            "max_marks": a.get("max_marks", 100),
             "is_submitted": sub is not None,
-            "submission_link": sub.submission_link if sub else None,
-            "submitted_at": str(sub.submitted_at) if sub else None,
-            "marks_obtained": sub.marks_obtained if sub else None,
-            "feedback": sub.feedback if sub else None,
-            "status": sub.status if sub else "PENDING",
+            "submission_link": sub.get("submission_link") if sub else None,
+            "submitted_at": str(sub.get("submitted_at")) if sub and sub.get("submitted_at") else None,
+            "marks_obtained": sub.get("marks_obtained") if sub else None,
+            "feedback": sub.get("feedback") if sub else None,
+            "status": sub.get("status") if sub else "PENDING",
         })
 
     if not results:
-        # Default assignment seed
         results = [
             {"id": "asg-1", "title": "Build a Responsive Dashboard Layout", "description": "Create a modern admin dashboard with TailwindCSS, dynamic sidebar, and top navigation.", "due_date": str(date.today() + timedelta(days=3)), "max_marks": 100, "is_submitted": True, "status": "GRADED", "marks_obtained": 94, "feedback": "Excellent responsive design and semantic JSX structure."},
             {"id": "asg-2", "title": "FastAPI CRUD Endpoints & Pydantic Validation", "description": "Implement student enrolment endpoints with custom validation and error handling.", "due_date": str(date.today() + timedelta(days=7)), "max_marks": 100, "is_submitted": False, "status": "PENDING", "marks_obtained": None, "feedback": None},
-            {"id": "asg-3", "title": "SQLAlchemy Foreign Key & Relationship Mapping", "description": "Write relational models connecting students, batches, and course payments.", "due_date": str(date.today() + timedelta(days=12)), "max_marks": 100, "is_submitted": False, "status": "PENDING", "marks_obtained": None, "feedback": None},
+            {"id": "asg-3", "title": "MongoDB Document & Aggregation Pipeline", "description": "Write document models connecting students, batches, and course payments.", "due_date": str(date.today() + timedelta(days=12)), "max_marks": 100, "is_submitted": False, "status": "PENDING", "marks_obtained": None, "feedback": None},
         ]
 
     return results
@@ -434,7 +422,7 @@ def get_student_assignments(
 def submit_student_assignment(
     assignment_id: str,
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
     submission_link = data.get("submission_link", "")
@@ -443,55 +431,62 @@ def submit_student_assignment(
         raise HTTPException(status_code=400, detail="Submission link or notes required")
 
     try:
-        asg_uuid = uuid.UUID(assignment_id)
+        asg_uuid = str(uuid.UUID(assignment_id))
     except ValueError:
-        # For demo assignments
         return {"message": "Assignment submission recorded successfully for demo assignment", "status": "SUBMITTED"}
 
-    submission = db.query(StudentAssignmentSubmission).filter(
-        StudentAssignmentSubmission.assignment_id == asg_uuid,
-        StudentAssignmentSubmission.student_id == student.id
-    ).first()
+    sid = str(student.id)
+    existing = db["student_assignment_submissions"].find_one({
+        "assignment_id": asg_uuid,
+        "student_id": sid,
+    })
 
-    if not submission:
-        submission = StudentAssignmentSubmission(
-            assignment_id=asg_uuid,
-            student_id=student.id,
-            submission_link=submission_link,
-            submission_text=submission_text,
-            status="SUBMITTED"
-        )
-        db.add(submission)
+    if not existing:
+        db["student_assignment_submissions"].insert_one({
+            "id": new_id(),
+            "assignment_id": asg_uuid,
+            "student_id": sid,
+            "submission_link": submission_link,
+            "submission_text": submission_text,
+            "submitted_at": datetime.utcnow(),
+            "marks_obtained": None,
+            "feedback": None,
+            "status": "SUBMITTED",
+        })
     else:
-        submission.submission_link = submission_link
-        submission.submission_text = submission_text
-        submission.submitted_at = datetime.utcnow()
-        submission.status = "SUBMITTED"
+        db["student_assignment_submissions"].update_one(
+            {"id": existing["id"]},
+            {"$set": {
+                "submission_link": submission_link,
+                "submission_text": submission_text,
+                "submitted_at": datetime.utcnow(),
+                "status": "SUBMITTED",
+            }},
+        )
 
-    db.commit()
     return {"message": "Assignment submitted successfully!", "status": "SUBMITTED"}
 
 
 @router.get("/projects")
 def get_student_projects(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    projects = db.query(StudentProject).filter(StudentProject.student_id == student.id).all()
+    projects = clean_docs(list(db["student_projects"].find({"student_id": str(student.id)})))
     if projects:
         return [
             {
                 "id": str(p.id),
                 "title": p.title,
-                "description": p.description,
-                "requirements": p.requirements,
-                "technologies": p.technologies,
-                "github_url": p.github_url,
-                "live_demo_url": p.live_demo_url,
-                "status": p.status,
-                "submitted_at": str(p.submitted_at) if p.submitted_at else None,
-                "score": p.score,
-                "trainer_remarks": p.trainer_remarks,
+                "description": p.get("description"),
+                "requirements": p.get("requirements"),
+                "technologies": p.get("technologies"),
+                "github_url": p.get("github_url"),
+                "live_demo_url": p.get("live_demo_url"),
+                "status": p.get("status"),
+                "submitted_at": str(p["submitted_at"]) if p.get("submitted_at") else None,
+                "score": p.get("score"),
+                "trainer_remarks": p.get("trainer_remarks"),
             }
             for p in projects
         ]
@@ -501,8 +496,8 @@ def get_student_projects(
             "id": "proj-1",
             "title": "Capstone: Full-Stack Institute Management System",
             "description": "An end-to-end management portal for students, staff, batches, and fee tracking with JWT authentication.",
-            "requirements": "1. Responsive UI with Tailwind\n2. Secure REST APIs\n3. Database normalization\n4. Role-based routing",
-            "technologies": "React, FastAPI, PostgreSQL, TailwindCSS",
+            "requirements": "1. Responsive UI with Tailwind\n2. Secure REST APIs\n3. Database design\n4. Role-based routing",
+            "technologies": "React, FastAPI, MongoDB, TailwindCSS",
             "github_url": "https://github.com/zhahi/trainmaster-erp",
             "live_demo_url": "http://localhost:5173",
             "status": "SUBMITTED",
@@ -516,7 +511,7 @@ def get_student_projects(
 @router.post("/projects/submit")
 def submit_student_project(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
     title = data.get("title")
@@ -528,51 +523,57 @@ def submit_student_project(
     if not title or not github_url:
         raise HTTPException(status_code=400, detail="Project title and GitHub URL are required")
 
-    project = StudentProject(
-        student_id=student.id,
-        title=title,
-        description=description,
-        technologies=technologies,
-        github_url=github_url,
-        live_demo_url=live_demo_url,
-        status="SUBMITTED",
-        submitted_at=datetime.utcnow()
-    )
-    db.add(project)
-    db.commit()
-    db.refresh(project)
-    return {"message": "Project submitted for evaluation!", "id": str(project.id)}
+    pid = new_id()
+    db["student_projects"].insert_one({
+        "id": pid,
+        "student_id": str(student.id),
+        "title": title,
+        "description": description,
+        "requirements": None,
+        "technologies": technologies,
+        "github_url": github_url,
+        "live_demo_url": live_demo_url,
+        "status": "SUBMITTED",
+        "submitted_at": datetime.utcnow(),
+        "score": None,
+        "trainer_remarks": None,
+        "created_at": datetime.utcnow(),
+    })
+    return {"message": "Project submitted for evaluation!", "id": pid}
 
 
 @router.get("/assessments")
 def get_student_assessments(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    assessments = db.query(StudentAssessment).all()
-    results = {r.assessment_id: r for r in db.query(StudentAssessmentResult).filter(StudentAssessmentResult.student_id == student.id).all()}
+    assessments = clean_docs(list(db["student_assessments"].find()))
+    results = {
+        str(r["assessment_id"]): r
+        for r in clean_docs(list(db["student_assessment_results"].find({"student_id": str(student.id)})))
+    }
 
     output = []
     for a in assessments:
-        r = results.get(a.id)
+        r = results.get(str(a.id))
         output.append({
             "id": str(a.id),
             "title": a.title,
-            "description": a.description,
+            "description": a.get("description"),
             "date": str(a.assessment_date),
-            "duration": f"{a.duration_minutes} mins",
-            "total_marks": a.total_marks,
-            "pass_marks": a.pass_marks,
+            "duration": f"{a.get('duration_minutes', 60)} mins",
+            "total_marks": a.get("total_marks", 100),
+            "pass_marks": a.get("pass_marks", 50),
             "completed": r is not None,
-            "marks_obtained": r.marks_obtained if r else None,
-            "status": r.status if r else "SCHEDULED",
-            "remarks": r.remarks if r else None,
+            "marks_obtained": r.get("marks_obtained") if r else None,
+            "status": r.get("status") if r else "SCHEDULED",
+            "remarks": r.get("remarks") if r else None,
         })
 
     if not output:
         output = [
             {"id": "asm-1", "title": "Frontend React Assessment", "description": "Component lifecycle, state management, and custom hooks evaluation.", "date": "2026-11-10", "duration": "60 mins", "total_marks": 100, "pass_marks": 50, "completed": True, "marks_obtained": 88, "status": "PASSED", "remarks": "Strong grasp of React 19 features."},
-            {"id": "asm-2", "title": "Backend Python & SQL Test", "description": "Relational schema design, transactions, and FastAPI dependency injection.", "date": str(date.today() + timedelta(days=4)), "duration": "90 mins", "total_marks": 100, "pass_marks": 50, "completed": False, "marks_obtained": None, "status": "SCHEDULED", "remarks": None},
+            {"id": "asm-2", "title": "Backend Python & MongoDB Test", "description": "Document schema design, aggregation pipelines, and FastAPI dependency injection.", "date": str(date.today() + timedelta(days=4)), "duration": "90 mins", "total_marks": 100, "pass_marks": 50, "completed": False, "marks_obtained": None, "status": "SCHEDULED", "remarks": None},
         ]
     return output
 
@@ -581,14 +582,15 @@ def get_student_assessments(
 def get_student_certificates(
     student: Student = Depends(get_current_student),
 ):
-    cert_no = student.certificate_no or f"ZH-{str(student.id)[:8].upper()}-2026"
-    is_approved = bool(student.is_certificate_approved)
+    sid = str(student.id)
+    cert_no = student.get("certificate_no") or f"ZH-{sid[:8].upper()}-2026"
+    is_approved = bool(student.get("is_certificate_approved"))
     return {
         "certificate_number": cert_no,
         "student_name": student.name,
         "course_name": student.course_name,
-        "issue_date": str(student.issue_date) if student.issue_date else "2026-11-20",
-        "collected_date": str(student.collected_date) if student.collected_date else None,
+        "issue_date": str(student["issue_date"]) if student.get("issue_date") else "2026-11-20",
+        "collected_date": str(student["collected_date"]) if student.get("collected_date") else None,
         "is_approved": is_approved,
         "is_eligible": is_approved,
         "status": "APPROVED" if is_approved else "PENDING_APPROVAL",
@@ -600,26 +602,28 @@ def get_student_certificates(
 
 @router.get("/fees")
 def get_student_fees(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    payments = db.query(FeePayment).filter(FeePayment.student_id == student.id).order_by(FeePayment.payment_date.desc()).all()
+    payments = clean_docs(list(
+        db["fee_payments"].find({"student_id": str(student.id)}).sort("payment_date", -1)
+    ))
     history = [
         {
             "id": str(p.id),
-            "receipt_no": p.receipt_no or f"REC-{p.id.hex[:6].upper()}",
+            "receipt_no": p.get("receipt_no") or f"REC-{str(p.id).replace('-', '')[:6].upper()}",
             "amount": p.amount,
             "payment_date": str(p.payment_date),
             "payment_mode": p.payment_mode,
-            "month": p.month,
-            "year": p.year,
-            "notes": p.notes,
+            "month": p.get("month"),
+            "year": p.get("year"),
+            "notes": p.get("notes"),
         }
         for p in payments
     ]
 
-    total = student.total_fees or 30000.0
-    paid = student.paid_fees or (sum(p.amount for p in payments) if payments else 20000.0)
+    total = student.get("total_fees") or 30000.0
+    paid = student.get("paid_fees") or (sum(p.amount for p in payments) if payments else 20000.0)
     pending = max(total - paid, 0.0)
 
     if not history:
@@ -633,7 +637,7 @@ def get_student_fees(
             "total_fees": total,
             "paid_fees": paid,
             "pending_fees": pending,
-            "payment_type": student.payment_type or "Installments",
+            "payment_type": student.get("payment_type") or "Installments",
             "status": "Partially Paid" if pending > 0 else "Fully Paid",
         },
         "payment_history": history,
@@ -642,10 +646,12 @@ def get_student_fees(
 
 @router.get("/leaves")
 def get_student_leaves(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
-    leaves = db.query(StudentLeave).filter(StudentLeave.student_id == student.id).order_by(StudentLeave.start_date.desc()).all()
+    leaves = clean_docs(list(
+        db["student_leaves"].find({"student_id": str(student.id)}).sort("start_date", -1)
+    ))
     return [
         {
             "id": str(l.id),
@@ -653,7 +659,7 @@ def get_student_leaves(
             "end_date": str(l.end_date),
             "reason": l.reason,
             "status": l.status,
-            "created_at": str(l.created_at.date()) if l.created_at else None,
+            "created_at": str(l["created_at"].date()) if isinstance(l.get("created_at"), datetime) else None,
         }
         for l in leaves
     ]
@@ -662,7 +668,7 @@ def get_student_leaves(
 @router.post("/leaves")
 def apply_student_leave(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student: Student = Depends(get_current_student),
 ):
     start_date_str = data.get("start_date")
@@ -678,25 +684,28 @@ def apply_student_leave(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
-    leave = StudentLeave(
-        student_id=student.id,
-        start_date=s_date,
-        end_date=e_date,
-        reason=reason,
-        status="Pending"
-    )
-    db.add(leave)
-    db.commit()
-    db.refresh(leave)
-    return {"message": "Leave application submitted successfully!", "id": str(leave.id)}
+    lid = new_id()
+    db["student_leaves"].insert_one(to_mongo({
+        "id": lid,
+        "student_id": str(student.id),
+        "start_date": s_date,
+        "end_date": e_date,
+        "reason": reason,
+        "status": "Pending",
+        "approved_by": None,
+        "created_at": datetime.utcnow(),
+    }))
+    return {"message": "Leave application submitted successfully!", "id": lid}
 
 
 @router.get("/support")
 def get_student_support_tickets(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tickets = db.query(SupportTicket).filter(SupportTicket.user_id == current_user.id).order_by(SupportTicket.created_at.desc()).all()
+    tickets = clean_docs(list(
+        db["support_tickets"].find({"user_id": str(current_user.id)}).sort("created_at", -1)
+    ))
     return [
         {
             "id": str(t.id),
@@ -705,8 +714,8 @@ def get_student_support_tickets(
             "message": t.message,
             "priority": t.priority,
             "status": t.status,
-            "resolution_notes": t.resolution_notes,
-            "created_at": str(t.created_at.date()) if t.created_at else None,
+            "resolution_notes": t.get("resolution_notes"),
+            "created_at": str(t["created_at"].date()) if isinstance(t.get("created_at"), datetime) else None,
         }
         for t in tickets
     ]
@@ -715,7 +724,7 @@ def get_student_support_tickets(
 @router.post("/support")
 def create_student_support_ticket(
     data: dict,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     category = data.get("category", "General")
@@ -726,16 +735,18 @@ def create_student_support_ticket(
     if not subject or not message:
         raise HTTPException(status_code=400, detail="Subject and message are required")
 
-    ticket = SupportTicket(
-        user_id=current_user.id,
-        portal_type="STUDENT",
-        category=category,
-        subject=subject,
-        message=message,
-        priority=priority,
-        status="OPEN"
-    )
-    db.add(ticket)
-    db.commit()
-    db.refresh(ticket)
-    return {"message": "Support ticket created successfully!", "ticket_id": str(ticket.id)}
+    tid = new_id()
+    db["support_tickets"].insert_one({
+        "id": tid,
+        "user_id": str(current_user.id),
+        "portal_type": "STUDENT",
+        "category": category,
+        "subject": subject,
+        "message": message,
+        "priority": priority,
+        "status": "OPEN",
+        "resolution_notes": None,
+        "created_at": datetime.utcnow(),
+        "resolved_at": None,
+    })
+    return {"message": "Support ticket created successfully!", "ticket_id": tid}

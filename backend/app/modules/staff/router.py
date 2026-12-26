@@ -1,8 +1,9 @@
 import uuid, os
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from typing import Any, List
 from app.db.database import get_db
+from app.core.compression import store_compressed_upload
 from app.modules.staff import schemas, services
 from app.modules.staff.models import Staff
 from app.modules.auth.models import User
@@ -22,7 +23,7 @@ def _is_admin(user: User) -> bool:
 
 @router.get("/me")
 def read_my_profile(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """Get the current user's own staff profile."""
@@ -50,7 +51,7 @@ def read_my_profile(
 
 @router.get("/")
 def read_staff(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """Get staff list — admin sees all, staff sees only self."""
@@ -83,7 +84,7 @@ def read_staff(
 
 @router.get("/next-employee-id")
 def next_employee_id(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     return {"employee_id": services._generate_employee_id(db)}
@@ -92,7 +93,7 @@ def next_employee_id(
 @router.post("/", response_model=schemas.Staff)
 def create_staff(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     staff_in: schemas.StaffCreate,
     current_user: User = Depends(require_permissions(["*"]))
 ):
@@ -102,7 +103,7 @@ def create_staff(
 @router.get("/{id}")
 def read_staff_detail(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     current_user: User = Depends(get_current_user)
 ):
@@ -135,7 +136,7 @@ def read_staff_detail(
 @router.put("/{id}")
 def update_staff(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     staff_in: schemas.StaffUpdate,
     current_user: User = Depends(require_permissions(["*"]))
@@ -166,7 +167,7 @@ ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 @router.post("/{id}/upload-image")
 def upload_staff_image(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     file: UploadFile = File(...),
     current_user: User = Depends(require_permissions(["*"]))
@@ -179,24 +180,36 @@ def upload_staff_image(
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"Invalid file type '{ext}'. Allowed: {', '.join(ALLOWED_EXTENSIONS)}")
 
-    filename = f"{uuid.uuid4()}{ext}"
-    filepath = os.path.join(UPLOAD_DIR, filename)
     content = file.file.read()
-    with open(filepath, "wb") as f:
-        f.write(content)
+    saved = store_compressed_upload(
+        db=db,
+        content=content,
+        original_filename=file.filename or f"staff{ext}",
+        target_dir=UPLOAD_DIR,
+        filename_prefix="staff",
+        url_prefix="/uploads/staff_profiles",
+        content_type=file.content_type,
+        category="staff_profile",
+        uploaded_by_id=str(current_user.id),
+        forced_filename=f"{uuid.uuid4()}{ext}",
+    )
 
-    db_staff.profile_image = f"/uploads/staff_profiles/{filename}"
-    db.add(db_staff)
-    db.commit()
-    db.refresh(db_staff)
+    profile_url = saved["file_url"]
+    db["staff"].update_one({"id": str(db_staff.id)}, {"$set": {"profile_image": profile_url}})
 
-    return {"profile_image": db_staff.profile_image}
+    return {
+        "profile_image": profile_url,
+        "original_size": saved["original_size"],
+        "compressed_size": saved["compressed_size"],
+        "saved_percent": saved["saved_percent"],
+        "compression_method": saved["compression_method"],
+    }
 
 
 @router.delete("/{id}/profile-image")
 def remove_staff_image(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     current_user: User = Depends(require_permissions(["*"]))
 ):
@@ -212,10 +225,7 @@ def remove_staff_image(
                 os.remove(filepath)
             except OSError:
                 pass
-        db_staff.profile_image = None
-        db.add(db_staff)
-        db.commit()
-        db.refresh(db_staff)
+        db["staff"].update_one({"id": str(db_staff.id)}, {"$set": {"profile_image": None}})
 
     return {"profile_image": None, "message": "Profile photo removed"}
 
@@ -223,7 +233,7 @@ def remove_staff_image(
 @router.delete("/{id}")
 def delete_staff(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     current_user: User = Depends(require_permissions(["*"]))
 ):

@@ -1,39 +1,36 @@
 import math
+import re
 import uuid
 from datetime import datetime, date, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import desc, func
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 
 from app.api.dependencies import require_roles
-from app.core.email import send_realtime_email
-from app.db.database import get_db
+from app.db.database import clean_doc, clean_docs, get_db, new_id
 from app.modules.auth.models import User
-from app.modules.counseling import models, schemas
+from app.modules.counseling import schemas
 
 router = APIRouter()
 
 
-def _generate_unique_enquiry_no(db: Session) -> str:
+def _generate_unique_enquiry_no(db: Database) -> str:
     year = datetime.utcnow().year
     prefix = f"ZH-CNS-{year}-"
-    last_record = (
-        db.query(models.CounselingEnquiry.enquiry_no)
-        .filter(models.CounselingEnquiry.enquiry_no.like(f"{prefix}%"))
-        .order_by(desc(models.CounselingEnquiry.enquiry_no))
-        .first()
+    last_record = db["counseling_enquiries"].find_one(
+        {"enquiry_no": {"$regex": f"^{re.escape(prefix)}"}},
+        sort=[("enquiry_no", -1)],
     )
     next_num = 1001
-    if last_record and last_record[0]:
+    if last_record and last_record.get("enquiry_no"):
         try:
-            next_num = int(last_record[0].split("-")[-1]) + 1
+            next_num = int(last_record["enquiry_no"].split("-")[-1]) + 1
         except ValueError:
-            next_num = db.query(models.CounselingEnquiry).count() + 1001
+            next_num = db["counseling_enquiries"].count_documents({}) + 1001
 
     candidate = f"{prefix}{next_num}"
-    while db.query(models.CounselingEnquiry.id).filter(models.CounselingEnquiry.enquiry_no == candidate).first():
+    while db["counseling_enquiries"].find_one({"enquiry_no": candidate}):
         next_num += 1
         candidate = f"{prefix}{next_num}"
     return candidate
@@ -42,34 +39,23 @@ def _generate_unique_enquiry_no(db: Session) -> str:
 @router.post("/enquire", response_model=schemas.CounselingOut)
 def create_counseling_enquiry(
     payload: schemas.CounselingCreate,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
 ):
-    """
-    Public endpoint: Submit a Book Free Counseling request.
-    """
     enquiry_no = _generate_unique_enquiry_no(db)
-    enquiry = models.CounselingEnquiry(
-        enquiry_no=enquiry_no,
-        full_name=payload.full_name,
-        email=str(payload.email).strip().lower(),
-        phone=payload.phone,
-        status="New",
-    )
-    db.add(enquiry)
-    db.commit()
-    db.refresh(enquiry)
-    send_realtime_email(
-        enquiry.email,
-        f"Free Career Counseling Request Confirmed – Zhahi Tech ({enquiry.enquiry_no})",
-        (
-            f"Dear {enquiry.full_name},\n\n"
-            f"Thank you for booking a Free Career Counseling session with Zhahi Tech Training!\n"
-            f"Your Counseling Enquiry ID is: {enquiry.enquiry_no}.\n\n"
-            f"Our career counselor will contact you shortly on {enquiry.phone}.\n\n"
-            f"Warm regards,\nZhahi Tech Training, Theni"
-        ),
-    )
-    return enquiry
+    now = datetime.utcnow()
+    doc = {
+        "id": new_id(),
+        "enquiry_no": enquiry_no,
+        "full_name": payload.full_name,
+        "email": str(payload.email).strip().lower(),
+        "phone": payload.phone,
+        "status": "New",
+        "notes": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    db["counseling_enquiries"].insert_one(doc)
+    return clean_doc(doc)
 
 
 @router.get("/", response_model=schemas.CounselingPaginatedOut)
@@ -79,55 +65,43 @@ def list_counseling_enquiries(
     date_filter: Optional[str] = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "HR"])),
 ):
-    """
-    Admin & HR: List counseling enquiries with search, status filter, date filter, and pagination.
-    """
-    query = db.query(models.CounselingEnquiry)
+    query: dict = {}
 
     if status and status != "ALL":
-        query = query.filter(models.CounselingEnquiry.status == status)
+        query["status"] = status
 
     if date_filter:
         try:
             parsed_date = date.fromisoformat(date_filter)
             start_dt = datetime.combine(parsed_date, datetime.min.time())
             end_dt = start_dt + timedelta(days=1)
-            query = query.filter(
-                models.CounselingEnquiry.created_at >= start_dt,
-                models.CounselingEnquiry.created_at < end_dt,
-            )
+            query["created_at"] = {"$gte": start_dt, "$lt": end_dt}
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
 
     if search and search.strip():
-        s = f"%{search.strip()}%"
-        query = query.filter(
-            (models.CounselingEnquiry.full_name.ilike(s))
-            | (models.CounselingEnquiry.email.ilike(s))
-            | (models.CounselingEnquiry.phone.ilike(s))
-            | (models.CounselingEnquiry.enquiry_no.ilike(s))
-        )
+        regex = {"$regex": re.escape(search.strip()), "$options": "i"}
+        query["$or"] = [
+            {"full_name": regex},
+            {"email": regex},
+            {"phone": regex},
+            {"enquiry_no": regex},
+        ]
 
-    total = query.count()
+    total = db["counseling_enquiries"].count_documents(query)
     total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
     offset = (page - 1) * page_size
-    items = (
-        query.order_by(desc(models.CounselingEnquiry.created_at))
-        .offset(offset)
-        .limit(page_size)
-        .all()
-    )
+    items = clean_docs(list(
+        db["counseling_enquiries"].find(query).sort("created_at", -1).skip(offset).limit(page_size)
+    ))
 
-    # Aggregate counts across all counseling enquiries
-    status_counts_raw = (
-        db.query(models.CounselingEnquiry.status, func.count(models.CounselingEnquiry.id))
-        .group_by(models.CounselingEnquiry.status)
-        .all()
-    )
-    counts_map = {st: cnt for st, cnt in status_counts_raw}
+    agg = list(db["counseling_enquiries"].aggregate([
+        {"$group": {"_id": "$status", "count": {"$sum": 1}}}
+    ]))
+    counts_map = {row["_id"]: row["count"] for row in agg}
     stats = {
         "total": sum(counts_map.values()),
         "New": counts_map.get("New", 0),
@@ -151,10 +125,10 @@ def list_counseling_enquiries(
 @router.get("/{enquiry_id}", response_model=schemas.CounselingOut)
 def get_counseling_enquiry(
     enquiry_id: uuid.UUID,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "HR"])),
 ):
-    enquiry = db.query(models.CounselingEnquiry).filter(models.CounselingEnquiry.id == enquiry_id).first()
+    enquiry = clean_doc(db["counseling_enquiries"].find_one({"id": str(enquiry_id)}))
     if not enquiry:
         raise HTTPException(status_code=404, detail="Counseling enquiry not found")
     return enquiry
@@ -164,40 +138,37 @@ def get_counseling_enquiry(
 def update_counseling_enquiry(
     enquiry_id: uuid.UUID,
     payload: schemas.CounselingUpdate,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "HR"])),
 ):
-    enquiry = db.query(models.CounselingEnquiry).filter(models.CounselingEnquiry.id == enquiry_id).first()
+    eid = str(enquiry_id)
+    enquiry = clean_doc(db["counseling_enquiries"].find_one({"id": eid}))
     if not enquiry:
         raise HTTPException(status_code=404, detail="Counseling enquiry not found")
 
+    updates: dict = {"updated_at": datetime.utcnow()}
     if payload.full_name is not None:
-        enquiry.full_name = payload.full_name
+        updates["full_name"] = payload.full_name
     if payload.email is not None:
-        enquiry.email = str(payload.email).strip().lower()
+        updates["email"] = str(payload.email).strip().lower()
     if payload.phone is not None:
-        enquiry.phone = payload.phone
+        updates["phone"] = payload.phone
     if payload.status is not None:
-        enquiry.status = payload.status
+        updates["status"] = payload.status
     if payload.notes is not None:
-        enquiry.notes = payload.notes
+        updates["notes"] = payload.notes
 
-    enquiry.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(enquiry)
-    return enquiry
+    db["counseling_enquiries"].update_one({"id": eid}, {"$set": updates})
+    return clean_doc(db["counseling_enquiries"].find_one({"id": eid}))
 
 
 @router.delete("/{enquiry_id}")
 def delete_counseling_enquiry(
     enquiry_id: uuid.UUID,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_roles(["SuperAdmin", "Admin", "HR"])),
 ):
-    enquiry = db.query(models.CounselingEnquiry).filter(models.CounselingEnquiry.id == enquiry_id).first()
-    if not enquiry:
+    res = db["counseling_enquiries"].delete_one({"id": str(enquiry_id)})
+    if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Counseling enquiry not found")
-
-    db.delete(enquiry)
-    db.commit()
     return {"message": "Counseling enquiry deleted successfully"}

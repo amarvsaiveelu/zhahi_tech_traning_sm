@@ -4,12 +4,11 @@ import openpyxl
 from typing import List, Optional, Dict, Any
 from datetime import date, datetime
 import calendar
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from fastapi import HTTPException
+from app.db.database import clean_doc, clean_docs, new_id, parse_date, to_mongo
 from app.modules.attendance.models import Attendance
 from app.modules.attendance.schemas import AttendanceCreate, VALID_ATTENDANCE_STATUSES
-from app.modules.students.models import Student
-from app.modules.batches.models import Batch
 
 
 def _validate_date(att_date: date):
@@ -25,144 +24,167 @@ def _validate_status(status: str):
         )
 
 
-def mark_attendance(db: Session, attendance_in: AttendanceCreate) -> List[Attendance]:
+def mark_attendance(db: Database, attendance_in: AttendanceCreate) -> List[Attendance]:
     _validate_date(attendance_in.date)
+    bid = str(attendance_in.batch_id)
+    date_str = attendance_in.date.isoformat()
     records_created = []
     for record in attendance_in.records:
         _validate_status(record.status)
-        existing = db.query(Attendance).filter(
-            Attendance.student_id == record.student_id,
-            Attendance.batch_id == attendance_in.batch_id,
-            Attendance.date == attendance_in.date
-        ).first()
+        sid = str(record.student_id)
+        existing = clean_doc(db["attendance"].find_one({
+            "student_id": sid,
+            "batch_id": bid,
+            "date": date_str,
+        }))
         if existing:
-            existing.status = record.status
-            db.add(existing)
+            db["attendance"].update_one({"id": existing["id"]}, {"$set": {"status": record.status}})
+            existing["status"] = record.status
             records_created.append(existing)
         else:
-            att = Attendance(
-                student_id=record.student_id,
-                batch_id=attendance_in.batch_id,
-                date=attendance_in.date,
-                status=record.status
-            )
-            db.add(att)
-            records_created.append(att)
-    db.commit()
+            doc = {
+                "id": new_id(),
+                "student_id": sid,
+                "batch_id": bid,
+                "date": date_str,
+                "status": record.status,
+            }
+            db["attendance"].insert_one(doc)
+            records_created.append(clean_doc(doc))
     return records_created
 
 
-def upsert_attendance(db: Session, student_id, batch_id, att_date: date, status: str) -> Attendance:
+def upsert_attendance(db: Database, student_id, batch_id, att_date: date, status: str) -> Attendance:
     _validate_date(att_date)
     _validate_status(status)
-    existing = db.query(Attendance).filter(
-        Attendance.student_id == student_id,
-        Attendance.batch_id == batch_id,
-        Attendance.date == att_date
-    ).first()
+    sid = str(student_id)
+    bid = str(batch_id)
+    date_str = att_date.isoformat()
+    existing = clean_doc(db["attendance"].find_one({
+        "student_id": sid,
+        "batch_id": bid,
+        "date": date_str,
+    }))
     if existing:
-        existing.status = status
-        db.add(existing)
-    else:
-        existing = Attendance(
-            student_id=student_id,
-            batch_id=batch_id,
-            date=att_date,
-            status=status
-        )
-        db.add(existing)
-    db.commit()
-    db.refresh(existing)
-    return existing
+        db["attendance"].update_one({"id": existing["id"]}, {"$set": {"status": status}})
+        existing["status"] = status
+        return existing
+    doc = {
+        "id": new_id(),
+        "student_id": sid,
+        "batch_id": bid,
+        "date": date_str,
+        "status": status,
+    }
+    db["attendance"].insert_one(doc)
+    return clean_doc(doc)
 
 
-def get_attendance_for_batch_date(db: Session, batch_id, att_date: date) -> List[Attendance]:
-    return db.query(Attendance).filter(
-        Attendance.batch_id == batch_id,
-        Attendance.date == att_date
-    ).all()
+def get_attendance_for_batch_date(db: Database, batch_id, att_date: date) -> List[Attendance]:
+    return clean_docs(list(db["attendance"].find({
+        "batch_id": str(batch_id),
+        "date": att_date.isoformat(),
+    })))
 
 
-def get_student_attendance(db: Session, student_id, batch_id=None) -> List[Attendance]:
-    q = db.query(Attendance).filter(Attendance.student_id == student_id)
+def get_student_attendance(db: Database, student_id, batch_id=None) -> List[Attendance]:
+    q: dict = {"student_id": str(student_id)}
     if batch_id:
-        q = q.filter(Attendance.batch_id == batch_id)
-    return q.all()
+        q["batch_id"] = str(batch_id)
+    return clean_docs(list(db["attendance"].find(q)))
 
 
-def get_attendance_summary(db: Session, batch_id, att_date: date):
-    batch = db.query(Batch).filter(Batch.id == batch_id).first()
+def get_attendance_summary(db: Database, batch_id, att_date: date):
+    bid = str(batch_id)
+    batch = clean_doc(db["batches"].find_one({"id": bid}))
     if not batch:
         return []
+    student_ids = [str(s) for s in (batch.get("student_ids") or [])]
+    students = clean_docs(list(db["students"].find({"id": {"$in": student_ids}}))) if student_ids else []
+    user_ids = [str(st["user_id"]) for st in students if st.get("user_id")]
+    users_map = {
+        str(u["id"]): u
+        for u in clean_docs(list(db["users"].find({"id": {"$in": user_ids}})))
+    } if user_ids else {}
+
+    date_str = att_date.isoformat()
+    att_map = {
+        str(a["student_id"]): a["status"]
+        for a in db["attendance"].find({"batch_id": bid, "date": date_str})
+    }
+
     result = []
-    for student in batch.students:
-        att = db.query(Attendance).filter(
-            Attendance.student_id == student.id,
-            Attendance.batch_id == batch_id,
-            Attendance.date == att_date
-        ).first()
-        name = ""
-        if student.user:
-            name = f"{student.user.first_name} {student.user.last_name}".strip()
+    for student in students:
+        sid = str(student["id"])
+        u = users_map.get(str(student.get("user_id")))
+        name = f"{u.first_name} {u.last_name}".strip() if u else ""
         result.append({
-            "student_id": str(student.id),
-            "name": student.name or name,
-            "email": student.email,
-            "status": att.status if att else None
+            "student_id": sid,
+            "name": student.get("name") or name,
+            "email": student.get("email"),
+            "status": att_map.get(sid),
         })
     return result
 
 
-def get_monthly_attendance(db: Session, batch_id, year: int, month: int) -> Dict[str, Any]:
-    batch = db.query(Batch).filter(Batch.id == batch_id).first()
+def get_monthly_attendance(db: Database, batch_id, year: int, month: int) -> Dict[str, Any]:
+    bid = str(batch_id)
+    batch = clean_doc(db["batches"].find_one({"id": bid}))
     if not batch:
         return {}
 
     _, num_days = calendar.monthrange(year, month)
     days = list(range(1, num_days + 1))
 
-    from datetime import date as date_cls
-    start = date_cls(year, month, 1)
-    end = date_cls(year, month, num_days)
+    start = date(year, month, 1).isoformat()
+    end = date(year, month, num_days).isoformat()
 
-    all_records = db.query(Attendance).filter(
-        Attendance.batch_id == batch_id,
-        Attendance.date >= start,
-        Attendance.date <= end
-    ).all()
+    all_records = clean_docs(list(db["attendance"].find({
+        "batch_id": bid,
+        "date": {"$gte": start, "$lte": end},
+    })))
 
     records_map: Dict[tuple, str] = {}
     for r in all_records:
-        records_map[(str(r.student_id), r.date.day)] = r.status
+        d_obj = parse_date(r.get("date"))
+        if d_obj:
+            records_map[(str(r["student_id"]), d_obj.day)] = r["status"]
+
+    student_ids = [str(s) for s in (batch.get("student_ids") or [])]
+    students = clean_docs(list(db["students"].find({"id": {"$in": student_ids}}))) if student_ids else []
+    user_ids = [str(st["user_id"]) for st in students if st.get("user_id")]
+    users_map = {
+        str(u["id"]): u
+        for u in clean_docs(list(db["users"].find({"id": {"$in": user_ids}})))
+    } if user_ids else {}
 
     students_data = []
-    for student in batch.students:
-        name = ""
-        if student.user:
-            name = f"{student.user.first_name} {student.user.last_name}".strip()
+    for student in students:
+        sid = str(student["id"])
+        u = users_map.get(str(student.get("user_id")))
+        name = f"{u.first_name} {u.last_name}".strip() if u else ""
         day_map = {}
         for d in days:
-            key = (str(student.id), d)
+            key = (sid, d)
             if key in records_map:
                 day_map[str(d)] = records_map[key]
         students_data.append({
-            "student_id": str(student.id),
-            "name": student.name or name,
-            "email": student.email,
-            "days": day_map
+            "student_id": sid,
+            "name": student.get("name") or name,
+            "email": student.get("email"),
+            "days": day_map,
         })
 
     return {
-        "batch_id": str(batch_id),
-        "batch_name": batch.name,
+        "batch_id": bid,
+        "batch_name": batch["name"],
         "year": year,
         "month": month,
         "days": days,
-        "students": students_data
+        "students": students_data,
     }
 
 
-# ── Status abbreviation map ──
 _SHORT_STATUS = {
     "p": "PRESENT", "present": "PRESENT",
     "a": "ABSENT", "absent": "ABSENT",
@@ -178,7 +200,6 @@ def _parse_status(value: str) -> Optional[str]:
 
 
 def _parse_excel_date(header, year: int, month: int) -> Optional[date]:
-    """Try to parse a column header as a date."""
     skip_words = {"p", "a", "l", "od", "hd", "", "present", "absent", "late", "half_day", "half day"}
     if isinstance(header, str) and header.strip().lower() in skip_words:
         return None
@@ -244,14 +265,13 @@ def _parse_excel_date(header, year: int, month: int) -> Optional[date]:
 
 
 def bulk_upload_attendance(
-    db: Session,
+    db: Database,
     file_bytes: bytes,
     batch_id,
     filename: str = "",
     default_year: Optional[int] = None,
     default_month: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Parse an Excel file where rows = students, date columns = statuses."""
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
     ws = wb.active
     if ws is None:
@@ -262,16 +282,12 @@ def bulk_upload_attendance(
         raise HTTPException(status_code=400, detail="Excel file has no data rows")
 
     headers = [str(c) if c is not None else "" for c in rows[0]]
-
-    # Column 0 is always the student identifier
     student_col_indices = [0]
 
-    # All other columns — try to parse as dates
     date_col_indices = []
     for i in range(1, len(headers)):
         h = headers[i]
         h_lower = h.lower().strip()
-        # Skip known summary columns
         if h_lower in ("p", "a", "l", "od", "hd", "", "present", "absent",
                        "late", "half_day", "half day", "total", "percentage"):
             continue
@@ -282,7 +298,6 @@ def bulk_upload_attendance(
         raise HTTPException(status_code=400, detail="Could not find date columns in the Excel file. "
                             f"Column headers: {headers}")
 
-    # Build date mapping: col_index → date
     today = date.today()
     col_date_map = {}
     for ci in date_col_indices:
@@ -293,24 +308,21 @@ def bulk_upload_attendance(
     if not col_date_map:
         raise HTTPException(status_code=400, detail="Could not parse any date columns.")
 
-    # Fetch batch
-    batch = db.query(Batch).filter(Batch.id == batch_id).first()
+    bid = str(batch_id)
+    batch = clean_doc(db["batches"].find_one({"id": bid}))
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
 
-    # Build lookup: students in this batch by name (lowercase) and email
-    batch_students = db.query(Student).filter(
-        Student.id.in_([s.id for s in batch.students])
-    ).all()
+    student_ids = [str(s) for s in (batch.get("student_ids") or [])]
+    batch_students = clean_docs(list(db["students"].find({"id": {"$in": student_ids}}))) if student_ids else []
     student_by_name = {}
     student_by_email = {}
     for s in batch_students:
-        if s.name:
-            student_by_name[s.name.strip().lower()] = s
-        if s.email:
-            student_by_email[s.email.strip().lower()] = s
+        if s.get("name"):
+            student_by_name[s["name"].strip().lower()] = s
+        if s.get("email"):
+            student_by_email[s["email"].strip().lower()] = s
 
-    # Process rows
     created = 0
     updated = 0
     skipped = 0
@@ -318,7 +330,6 @@ def bulk_upload_attendance(
     today_dt = date.today()
 
     for row_idx, row in enumerate(rows[1:], start=2):
-        # Get student identifier from student columns
         student_val = ""
         for ci in student_col_indices:
             val = row[ci]
@@ -331,25 +342,21 @@ def bulk_upload_attendance(
             skipped += 1
             continue
 
-        # Try to match student
-        student = student_by_name.get(student_val.lower())
-        if not student:
-            student = student_by_email.get(student_val.lower())
+        student = student_by_name.get(student_val.lower()) or student_by_email.get(student_val.lower())
         if not student:
             errors.append(f"Row {row_idx}: student '{student_val}' not found in this batch, skipped")
             skipped += 1
             continue
 
-        # Process each date column
+        sid = str(student["id"])
         for ci, att_date in col_date_map.items():
             if att_date > today_dt:
-                continue  # silently skip future dates
+                continue
             raw = row[ci]
             if raw is None or str(raw).strip() == "":
-                continue  # empty cell = skip
+                continue
 
             raw_str = str(raw).strip()
-            # H / Holiday → skip silently
             if raw_str.upper() in ("H", "HOLIDAY", "HOL"):
                 continue
 
@@ -358,32 +365,30 @@ def bulk_upload_attendance(
                 errors.append(f"Row {row_idx}, date {att_date}: unrecognized status '{raw}', skipped")
                 continue
 
-            existing = db.query(Attendance).filter(
-                Attendance.student_id == student.id,
-                Attendance.batch_id == batch_id,
-                Attendance.date == att_date
-            ).first()
+            date_str = att_date.isoformat()
+            existing = db["attendance"].find_one({
+                "student_id": sid,
+                "batch_id": bid,
+                "date": date_str,
+            })
             if existing:
-                existing.status = status
-                db.add(existing)
+                db["attendance"].update_one({"id": existing["id"]}, {"$set": {"status": status}})
                 updated += 1
             else:
-                att = Attendance(
-                    student_id=student.id,
-                    batch_id=batch_id,
-                    date=att_date,
-                    status=status
-                )
-                db.add(att)
+                db["attendance"].insert_one({
+                    "id": new_id(),
+                    "student_id": sid,
+                    "batch_id": bid,
+                    "date": date_str,
+                    "status": status,
+                })
                 created += 1
 
-    db.commit()
     wb.close()
-
     return {
         "created": created,
         "updated": updated,
         "skipped": skipped,
-        "errors": errors[:50],  # limit error messages
-        "total": created + updated + skipped
+        "errors": errors[:50],
+        "total": created + updated + skipped,
     }

@@ -1,35 +1,17 @@
 import os
+from datetime import date, datetime
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.orm import Session
+from pymongo.database import Database
+
 from app.core.config import settings
-from app.db.database import get_db
+from app.db.database import clean_docs, get_db, get_next_sequence
 from app.api.dependencies import get_current_user
 from app.modules.auth.models import User
 
-# Ensure all models are registered before any query
-import app.modules.staff.models
-import app.modules.students.models
-import app.modules.students.models_fee
-import app.modules.students.models_leave
-import app.modules.courses.models
-import app.modules.batches.models
-import app.modules.attendance.models
-import app.modules.staff.models_attendance
-import app.modules.staff.models_task
-import app.modules.notifications.models
-import app.modules.batches.models_report
-import app.modules.students.models_portal
-import app.modules.internships.models
-import app.modules.admissions.models
-import app.modules.counseling.models
-import app.modules.placements.models
-import app.modules.recordings.models
-
 # Routers
 from app.modules.auth.router import router as auth_router
-from app.modules.auth.hr_router import router as hr_router
 from app.modules.students.router import router as students_router
 from app.modules.students.router_fee import router as fee_router
 from app.modules.students.router_leave import router as leave_router
@@ -75,6 +57,7 @@ uploads_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads"
 os.makedirs(uploads_dir, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 
+
 @app.middleware("http")
 async def add_no_cache_headers(request, call_next):
     response = await call_next(request)
@@ -84,9 +67,9 @@ async def add_no_cache_headers(request, call_next):
         response.headers["Expires"] = "0"
     return response
 
+
 # Register all routers
 app.include_router(auth_router,            prefix=f"{settings.API_V1_STR}/auth",            tags=["auth"])
-app.include_router(hr_router,              prefix=f"{settings.API_V1_STR}/hr",              tags=["hr"])
 app.include_router(students_router,        prefix=f"{settings.API_V1_STR}/students",        tags=["students"])
 app.include_router(fee_router,             prefix=f"{settings.API_V1_STR}/fees",            tags=["fees"])
 app.include_router(leave_router,           prefix=f"{settings.API_V1_STR}/leaves",          tags=["leaves"])
@@ -110,78 +93,62 @@ app.include_router(approvals_router,        prefix=f"{settings.API_V1_STR}/appro
 app.include_router(recordings_router,       prefix=f"{settings.API_V1_STR}/recordings",     tags=["recordings"])
 
 
-# Dashboard Stats Endpoint
 @app.get(f"{settings.API_V1_STR}/dashboard/stats")
 def get_dashboard_stats(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    db: Database = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    from app.modules.students.models import Student
-    from app.modules.staff.models import Staff
-    from app.modules.courses.models import Course
-    from app.modules.batches.models import Batch, batch_student
-    from app.modules.attendance.models import Attendance
-    from app.modules.auth.models import User as UserModel
-    from datetime import date
-    from sqlalchemy import func, select
+    total_students = db["students"].count_documents({})
+    total_staff = db["staff"].count_documents({})
+    total_courses = db["courses"].count_documents({})
+    total_batches = db["batches"].count_documents({})
 
-    total_students = db.query(Student).count()
-    total_staff = db.query(Staff).count()
-    total_courses = db.query(Course).count()
-    total_batches = db.query(Batch).count()
-
-    # Today's attendance
-    today = date.today()
-    today_present = db.query(Attendance).filter(
-        Attendance.date == today, Attendance.status == "PRESENT"
-    ).count()
-    today_total = db.query(Attendance).filter(Attendance.date == today).count()
+    today_str = date.today().isoformat()
+    today_records = list(db["attendance"].find({"date": today_str}, {"status": 1}))
+    today_total = len(today_records)
+    today_present = sum(1 for r in today_records if r.get("status") == "PRESENT")
     attendance_pct = round((today_present / today_total * 100) if today_total > 0 else 0, 1)
 
-    # Recent enrollments (last 5 students)
-    recent_students = (
-        db.query(Student, UserModel)
-        .join(UserModel, Student.user_id == UserModel.id)
-        .order_by(Student.id.desc())
-        .limit(5)
-        .all()
-    )
-    recent_enrollments = [
-        {
+    recent_docs = clean_docs(list(db["students"].find().sort("_id", -1).limit(5)))
+    uids = [str(s["user_id"]) for s in recent_docs if s.get("user_id")]
+    users_map = {
+        str(u["id"]): u
+        for u in clean_docs(list(db["users"].find({"id": {"$in": uids}})))
+    } if uids else {}
+    recent_enrollments = []
+    for s in recent_docs:
+        u = users_map.get(str(s.get("user_id")))
+        recent_enrollments.append({
             "id": str(s.id),
-            "name": s.name or f"{u.first_name} {u.last_name}",
-            "email": u.email,
-        }
-        for s, u in recent_students
-    ]
+            "name": s.get("name") or (f"{u.first_name} {u.last_name}" if u else "Unknown"),
+            "email": u.email if u else s.get("email", ""),
+        })
 
-    # Batch occupancy
-    batches = db.query(Batch).filter(Batch.is_active == True).all()
+    batches = clean_docs(list(db["batches"].find({"is_active": True})))
     batch_occupancy = []
     for b in batches:
-        enrolled = db.execute(
-            select(func.count()).select_from(batch_student).where(
-                batch_student.c.batch_id == b.id
-            )
-        ).scalar() or 0
-        pct = round((enrolled / b.max_students * 100) if b.max_students > 0 else 0, 1)
+        enrolled = len(b.get("student_ids") or [])
+        max_st = b.get("max_students", 30) or 0
+        pct = round((enrolled / max_st * 100) if max_st > 0 else 0, 1)
         batch_occupancy.append({
             "batch_name": b.name,
             "enrolled": enrolled,
-            "max_students": b.max_students,
+            "max_students": max_st,
             "percentage": pct,
         })
 
-    # Low attendance count (< 75% overall)
-    low_attendance_count = 0
-    all_students = db.query(Student).all()
-    for s in all_students:
-        total = db.query(Attendance).filter(Attendance.student_id == s.id).count()
-        present = db.query(Attendance).filter(
-            Attendance.student_id == s.id, Attendance.status == "PRESENT"
-        ).count()
-        if total > 0 and (present / total) < 0.75:
-            low_attendance_count += 1
+    att_agg = list(db["attendance"].aggregate([
+        {
+            "$group": {
+                "_id": "$student_id",
+                "total": {"$sum": 1},
+                "present": {"$sum": {"$cond": [{"$eq": ["$status", "PRESENT"]}, 1, 0]}},
+            }
+        }
+    ]))
+    low_attendance_count = sum(
+        1 for r in att_agg if r["total"] > 0 and (r["present"] / r["total"]) < 0.75
+    )
 
     return {
         "total_students": total_students,
@@ -196,38 +163,42 @@ def get_dashboard_stats(
         "low_attendance_students": low_attendance_count,
     }
 
+
 @app.get("/")
 def root():
     return {"message": f"Welcome to {settings.PROJECT_NAME} API"}
 
+
 @app.get("/health", tags=["health"])
-def health_check(db: Session = Depends(get_db)):
+def health_check(db: Database = Depends(get_db)):
     """Lightweight readiness check for load balancers and deployment monitoring."""
-    from sqlalchemy import text
-    db.execute(text("SELECT 1"))
+    db.command("ping")
     return {"status": "healthy", "service": settings.PROJECT_NAME, "environment": settings.ENVIRONMENT}
 
+
 @app.on_event("startup")
-async def migrate_database():
-    from app.db.database import engine
-    from sqlalchemy import inspect, text as sql_text
-    inspector = inspect(engine)
-    columns = [c["name"] for c in inspector.get_columns("staff")]
-    if "profile_image" not in columns:
-        with engine.connect() as conn:
-            conn.execute(sql_text("ALTER TABLE staff ADD COLUMN profile_image VARCHAR"))
-            conn.commit()
-    tables = inspector.get_table_names()
-    if "interns" in tables:
-        intern_cols = [c["name"] for c in inspector.get_columns("interns")]
-        with engine.connect() as conn:
-            if "mode" not in intern_cols:
-                conn.execute(sql_text("ALTER TABLE interns ADD COLUMN mode VARCHAR DEFAULT 'Training mode'"))
-            if "batch_id" not in intern_cols:
-                col_type = "UUID" if engine.dialect.name == "postgresql" else "CHAR(32)"
-                conn.execute(sql_text(f"ALTER TABLE interns ADD COLUMN batch_id {col_type}"))
-            conn.commit()
-    if "batch_daily_reports" not in tables:
-        from app.modules.batches.models_report import BatchDailyReport
-        from app.db.base import Base
-        Base.metadata.create_all(bind=engine)
+async def initialize_mongodb():
+    import logging
+    from app.db.database import db as mongo_db
+
+    try:
+        mongo_db["users"].create_index("id", unique=True)
+        mongo_db["users"].create_index("email", unique=True)
+        mongo_db["roles"].create_index("name", unique=True)
+        mongo_db["students"].create_index("id", unique=True)
+        mongo_db["staff"].create_index("id", unique=True)
+        mongo_db["courses"].create_index("id", unique=True)
+        mongo_db["batches"].create_index("id", unique=True)
+        mongo_db["counseling_enquiries"].create_index("enquiry_no", unique=True)
+        mongo_db["admission_enquiries"].create_index("token", unique=True)
+
+        if mongo_db["venues"].count_documents({}) == 0:
+            for name in ["Zhahi", "LD", "MR"]:
+                mongo_db["venues"].insert_one({
+                    "id": get_next_sequence(mongo_db, "venues"),
+                    "name": name,
+                    "is_active": True,
+                    "created_at": datetime.utcnow(),
+                })
+    except Exception as exc:
+        logging.getLogger(__name__).warning("MongoDB startup initialization warning: %s", exc)

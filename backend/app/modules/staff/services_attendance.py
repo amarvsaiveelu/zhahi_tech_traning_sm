@@ -1,38 +1,36 @@
 import io
 from typing import List, Optional
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from calendar import monthrange
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from fastapi import HTTPException
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
+from app.db.database import clean_doc, clean_docs, new_id, parse_date, parse_time, to_mongo
 from app.modules.staff.models import Staff
 from app.modules.staff.models_attendance import StaffAttendance, StaffPreference
-from app.modules.staff.schemas_attendance import (
-    StaffAttendanceResponse,
-    StaffPreferenceCreate,
-)
-from app.modules.attendance.models import Attendance
-from app.modules.batches.models import Batch
+from app.modules.staff.schemas_attendance import StaffPreferenceCreate
 
 
-def _get_staff_obj(db: Session, staff_id) -> Staff:
-    staff = db.query(Staff).filter(Staff.id == staff_id).first()
+def _get_staff_obj(db: Database, staff_id) -> Staff:
+    staff = clean_doc(db["staff"].find_one({"id": str(staff_id)}))
     if not staff:
         raise HTTPException(status_code=404, detail="Staff not found")
     return staff
 
 
-def _get_preference(db: Session, staff_id) -> Optional[StaffPreference]:
-    return db.query(StaffPreference).filter(StaffPreference.staff_id == staff_id).first()
+def _get_preference(db: Database, staff_id) -> Optional[StaffPreference]:
+    return clean_doc(db["staff_preferences"].find_one({"staff_id": str(staff_id)}))
 
 
 def _calc_minutes_late(preference: Optional[StaffPreference], login_dt: datetime) -> int:
-    if not preference or not preference.preferred_login_time:
+    if not preference or not preference.get("preferred_login_time"):
         return 0
-    pref_time = preference.preferred_login_time
+    pref_time = parse_time(preference["preferred_login_time"])
+    if not pref_time:
+        return 0
     login_time_obj = login_dt.time()
     if login_time_obj <= pref_time:
         return 0
@@ -40,213 +38,219 @@ def _calc_minutes_late(preference: Optional[StaffPreference], login_dt: datetime
     return int(delta.total_seconds() / 60)
 
 
-def staff_check_in(db: Session, staff_id, notes: Optional[str] = None) -> StaffAttendance:
-    # Run auto-mark logic first
+def staff_check_in(db: Database, staff_id, notes: Optional[str] = None) -> StaffAttendance:
     _auto_mark_absentees(db)
 
-    staff = _get_staff_obj(db, staff_id)
+    _get_staff_obj(db, staff_id)
+    sid = str(staff_id)
     today = date.today()
+    today_str = today.isoformat()
     now = datetime.now()
 
-    existing = db.query(StaffAttendance).filter(
-        StaffAttendance.staff_id == staff_id,
-        StaffAttendance.date == today,
-    ).first()
+    existing = clean_doc(db["staff_attendance"].find_one({
+        "staff_id": sid,
+        "date": today_str,
+    }))
 
     if existing:
-        if existing.login_time:
+        if existing.get("login_time"):
             raise HTTPException(status_code=400, detail="Already checked in today")
-        if existing.status == "Absent":
+        if existing.get("status") == "Absent":
             raise HTTPException(status_code=400, detail="Check-in deadline passed (10 min past preferred time)")
 
-    preference = _get_preference(db, staff_id)
-    if preference:
-        cutoff = datetime.combine(today, preference.preferred_login_time)
+    preference = _get_preference(db, sid)
+    if preference and preference.get("preferred_login_time"):
+        pref_login = parse_time(preference["preferred_login_time"])
+        cutoff = datetime.combine(today, pref_login)
         mins_past = int((datetime.now() - cutoff).total_seconds() / 60)
         if mins_past >= 10:
-            # Mark as Absent if no record yet
             if not existing:
-                absent = StaffAttendance(
-                    staff_id=staff_id,
-                    date=today,
-                    status="Absent",
-                    minutes_late=0,
-                    notes="Auto-marked: no check-in within 10 min of preferred time",
-                )
-                db.add(absent)
-                db.commit()
+                db["staff_attendance"].insert_one({
+                    "id": new_id(),
+                    "staff_id": sid,
+                    "date": today_str,
+                    "login_time": None,
+                    "logout_time": None,
+                    "status": "Absent",
+                    "minutes_late": 0,
+                    "notes": "Auto-marked: no check-in within 10 min of preferred time",
+                })
             raise HTTPException(status_code=400, detail="Check-in deadline passed (10 min past preferred time)")
 
     minutes_late = _calc_minutes_late(preference, now)
-
-    status = "Present"
-    if minutes_late > 30:
-        status = "Late"
-    elif minutes_late > 0:
-        status = "Late"
+    status = "Late" if minutes_late > 0 else "Present"
 
     if existing:
-        existing.login_time = now
-        existing.status = status
-        existing.minutes_late = minutes_late
-        db.add(existing)
-        db.commit()
-        db.refresh(existing)
-        return existing
+        db["staff_attendance"].update_one(
+            {"id": str(existing["id"])},
+            {"$set": {"login_time": now, "status": status, "minutes_late": minutes_late}},
+        )
+        return clean_doc(db["staff_attendance"].find_one({"id": str(existing["id"])}))
 
-    attendance = StaffAttendance(
-        staff_id=staff_id,
-        date=today,
-        login_time=now,
-        status=status,
-        minutes_late=minutes_late,
-        notes=notes,
-    )
-    db.add(attendance)
-    db.commit()
-    db.refresh(attendance)
-    return attendance
+    doc = {
+        "id": new_id(),
+        "staff_id": sid,
+        "date": today_str,
+        "login_time": now,
+        "logout_time": None,
+        "status": status,
+        "minutes_late": minutes_late,
+        "notes": notes,
+    }
+    db["staff_attendance"].insert_one(doc)
+    return clean_doc(doc)
 
 
-def staff_check_out(db: Session, staff_id) -> StaffAttendance:
-    # Run auto-mark logic first
+def staff_check_out(db: Database, staff_id) -> StaffAttendance:
     _auto_mark_absentees(db)
 
-    staff = _get_staff_obj(db, staff_id)
+    _get_staff_obj(db, staff_id)
+    sid = str(staff_id)
     today = date.today()
+    today_str = today.isoformat()
     now = datetime.now()
 
-    # Block check-out if past preferred_logout_time + 10 min
-    preference = _get_preference(db, staff_id)
-    if preference and preference.preferred_logout_time:
-        logout_cutoff = datetime.combine(today, preference.preferred_logout_time)
+    preference = _get_preference(db, sid)
+    if preference and preference.get("preferred_logout_time"):
+        pref_logout = parse_time(preference["preferred_logout_time"])
+        logout_cutoff = datetime.combine(today, pref_logout)
         mins_past = int((now - logout_cutoff).total_seconds() / 60)
         if mins_past >= 10:
             raise HTTPException(status_code=400, detail="Check-out deadline passed (10 min past preferred time). Try again tomorrow.")
 
-    existing = db.query(StaffAttendance).filter(
-        StaffAttendance.staff_id == staff_id,
-        StaffAttendance.date == today,
-    ).first()
+    existing = clean_doc(db["staff_attendance"].find_one({
+        "staff_id": sid,
+        "date": today_str,
+    }))
 
-    if existing and existing.logout_time:
+    if existing and existing.get("logout_time"):
         raise HTTPException(status_code=400, detail="Already checked out today")
 
     if existing:
-        existing.logout_time = now
-        existing.status = "Present"
-        db.add(existing)
-        db.commit()
-        db.refresh(existing)
-        return existing
+        db["staff_attendance"].update_one(
+            {"id": str(existing["id"])},
+            {"$set": {"logout_time": now, "status": "Present"}},
+        )
+        return clean_doc(db["staff_attendance"].find_one({"id": str(existing["id"])}))
 
-    # Allow check-out without check-in (past login deadline)
-    attendance = StaffAttendance(
-        staff_id=staff_id,
-        date=today,
-        logout_time=now,
-        status="Present",
-        minutes_late=0,
-        notes="Checked out without check-in",
-    )
-    db.add(attendance)
-    db.commit()
-    db.refresh(attendance)
-    return attendance
+    doc = {
+        "id": new_id(),
+        "staff_id": sid,
+        "date": today_str,
+        "login_time": None,
+        "logout_time": now,
+        "status": "Present",
+        "minutes_late": 0,
+        "notes": "Checked out without check-in",
+    }
+    db["staff_attendance"].insert_one(doc)
+    return clean_doc(doc)
 
 
-def _auto_mark_absentees(db: Session):
-    """Auto-mark staff as Absent if past preferred_login_time + 10 min without check-in.
-       Auto-checkout staff if past preferred_logout_time + 10 min without check-out."""
+def _auto_mark_absentees(db: Database):
     today = date.today()
+    today_str = today.isoformat()
     now = datetime.now()
     now_time = now.time()
-    all_staff = db.query(Staff).all()
+    all_staff = clean_docs(list(db["staff"].find()))
 
     for s in all_staff:
-        pref = _get_preference(db, s.id)
+        sid = str(s["id"])
+        pref = _get_preference(db, sid)
         if not pref:
             continue
 
-        existing = db.query(StaffAttendance).filter(
-            StaffAttendance.staff_id == s.id,
-            StaffAttendance.date == today,
-        ).first()
+        existing = clean_doc(db["staff_attendance"].find_one({
+            "staff_id": sid,
+            "date": today_str,
+        }))
 
-        # Auto-mark Absent if no check-in past preferred_login_time + 10 min
+        pref_login = parse_time(pref.get("preferred_login_time"))
+        pref_logout = parse_time(pref.get("preferred_logout_time"))
+
         if not existing:
-            cutoff = datetime.combine(today, pref.preferred_login_time)
-            if now > cutoff:
-                mins_past = int((now - cutoff).total_seconds() / 60)
-                if mins_past >= 10:
-                    absent = StaffAttendance(
-                        staff_id=s.id,
-                        date=today,
-                        status="Absent",
-                        minutes_late=0,
-                        notes="Auto-marked: no check-in within 10 min of preferred time",
-                    )
-                    db.add(absent)
+            if pref_login:
+                cutoff = datetime.combine(today, pref_login)
+                if now > cutoff:
+                    mins_past = int((now - cutoff).total_seconds() / 60)
+                    if mins_past >= 10:
+                        db["staff_attendance"].insert_one({
+                            "id": new_id(),
+                            "staff_id": sid,
+                            "date": today_str,
+                            "login_time": None,
+                            "logout_time": None,
+                            "status": "Absent",
+                            "minutes_late": 0,
+                            "notes": "Auto-marked: no check-in within 10 min of preferred time",
+                        })
             continue
 
-        # Auto-checkout if checked in but no logout past preferred_logout_time + 10 min
-        if existing and not existing.logout_time and pref.preferred_logout_time:
-            now_only = now_time
-            if now_only >= pref.preferred_logout_time:
+        if existing and not existing.get("logout_time") and pref_logout:
+            if now_time >= pref_logout:
                 mins_past = int(
-                    (datetime.combine(today, now_only) - datetime.combine(today, pref.preferred_logout_time)).total_seconds() / 60
+                    (datetime.combine(today, now_time) - datetime.combine(today, pref_logout)).total_seconds() / 60
                 )
                 if mins_past >= 10:
-                    existing.logout_time = datetime.combine(today, pref.preferred_logout_time)
-                    db.add(existing)
+                    db["staff_attendance"].update_one(
+                        {"id": str(existing["id"])},
+                        {"$set": {"logout_time": datetime.combine(today, pref_logout)}},
+                    )
 
-    db.commit()
 
-
-def get_today_staff_attendance(db: Session) -> List[dict]:
+def get_today_staff_attendance(db: Database) -> List[dict]:
     today = date.today()
+    today_str = today.isoformat()
     _auto_mark_absentees(db)
 
-    records = db.query(StaffAttendance).filter(StaffAttendance.date == today).all()
+    records = clean_docs(list(db["staff_attendance"].find({"date": today_str})))
+    all_staff = clean_docs(list(db["staff"].find()))
+    user_ids = [str(s["user_id"]) for s in all_staff if s.get("user_id")]
+    users_map = {
+        str(u["id"]): u
+        for u in clean_docs(list(db["users"].find({"id": {"$in": user_ids}})))
+    } if user_ids else {}
+    staff_map = {str(s["id"]): s for s in all_staff}
 
-    all_staff = db.query(Staff).all()
-    attended_staff_ids = {str(r.staff_id) for r in records}
+    attended_staff_ids = {str(r["staff_id"]) for r in records}
     result = []
 
     seen_staff_ids = set()
     for r in records:
-        if str(r.staff_id) in seen_staff_ids:
+        sid = str(r["staff_id"])
+        if sid in seen_staff_ids:
             continue
-        seen_staff_ids.add(str(r.staff_id))
-        staff = db.query(Staff).filter(Staff.id == r.staff_id).first()
-        name = ""
-        if staff and staff.user:
-            name = f"{staff.user.first_name} {staff.user.last_name}"
-        pref = _get_preference(db, r.staff_id)
+        seen_staff_ids.add(sid)
+        staff = staff_map.get(sid)
+        u = users_map.get(str(staff.get("user_id"))) if staff else None
+        name = f"{u.first_name} {u.last_name}" if u else ""
+        pref = _get_preference(db, sid)
         can_checkin, can_checkout = _get_deadline_flags(today, pref, r)
         result.append({
-            "id": str(r.id),
-            "staff_id": str(r.staff_id),
+            "id": str(r["id"]),
+            "staff_id": sid,
             "staff_name": name,
-            "date": str(r.date),
-            "login_time": r.login_time.strftime("%H:%M:%S") if r.login_time else None,
-            "logout_time": r.logout_time.strftime("%H:%M:%S") if r.logout_time else None,
-            "status": r.status,
-            "minutes_late": r.minutes_late,
+            "date": str(r["date"]),
+            "login_time": r["login_time"].strftime("%H:%M:%S") if r.get("login_time") else None,
+            "logout_time": r["logout_time"].strftime("%H:%M:%S") if r.get("logout_time") else None,
+            "status": r["status"],
+            "minutes_late": r.get("minutes_late", 0),
             "can_checkin": can_checkin,
             "can_checkout": can_checkout,
         })
 
     for s in all_staff:
-        if str(s.id) not in attended_staff_ids:
-            name = f"{s.user.first_name} {s.user.last_name}" if s.user else "Unknown"
-            pref = _get_preference(db, s.id)
+        sid = str(s["id"])
+        if sid not in attended_staff_ids:
+            u = users_map.get(str(s.get("user_id")))
+            name = f"{u.first_name} {u.last_name}" if u else "Unknown"
+            pref = _get_preference(db, sid)
             can_checkin, can_checkout = _get_deadline_flags(today, pref, None)
             result.append({
                 "id": None,
-                "staff_id": str(s.id),
+                "staff_id": sid,
                 "staff_name": name,
-                "date": str(today),
+                "date": today_str,
                 "login_time": None,
                 "logout_time": None,
                 "status": "Absent",
@@ -259,107 +263,106 @@ def get_today_staff_attendance(db: Session) -> List[dict]:
 
 
 def _get_deadline_flags(today, pref, existing):
-    """Returns (can_checkin, can_checkout) based on deadlines."""
     now = datetime.now()
     can_checkin = True
     can_checkout = False
 
     if not pref:
-        return (True, bool(existing and not existing.logout_time) if existing else False)
+        return (True, bool(existing and not existing.get("logout_time")) if existing else False)
 
-    login_cutoff = datetime.combine(today, pref.preferred_login_time)
-    logout_cutoff = datetime.combine(today, pref.preferred_logout_time) if pref.preferred_logout_time else None
+    pref_login = parse_time(pref.get("preferred_login_time"))
+    pref_logout = parse_time(pref.get("preferred_logout_time"))
+    login_cutoff = datetime.combine(today, pref_login) if pref_login else None
+    logout_cutoff = datetime.combine(today, pref_logout) if pref_logout else None
 
-    # Check-in deadline
-    if now > login_cutoff:
+    if login_cutoff and now > login_cutoff:
         mins_past = int((now - login_cutoff).total_seconds() / 60)
         if mins_past >= 10:
             can_checkin = False
             can_checkout = True
 
-    # Check-out deadline (only if logout time is configured)
     if logout_cutoff and now > logout_cutoff:
         mins_past = int((now - logout_cutoff).total_seconds() / 60)
         if mins_past >= 10:
             can_checkout = False
 
-    # If already checked in, can_checkin is false
-    if existing and existing.login_time:
+    if existing and existing.get("login_time"):
         can_checkin = False
-        if not existing.logout_time and logout_cutoff:
+        if not existing.get("logout_time") and logout_cutoff:
             can_checkout = now <= logout_cutoff or int((now - logout_cutoff).total_seconds() / 60) < 10
 
-    # If already checked out
-    if existing and existing.logout_time:
+    if existing and existing.get("logout_time"):
         can_checkout = False
 
     return (can_checkin, can_checkout)
 
 
-def get_staff_attendance_history(db: Session, staff_id, days: int = 30) -> List[StaffAttendance]:
-    return db.query(StaffAttendance).filter(
-        StaffAttendance.staff_id == staff_id,
-    ).order_by(StaffAttendance.date.desc()).limit(days).all()
+def get_staff_attendance_history(db: Database, staff_id, days: int = 30) -> List[StaffAttendance]:
+    return clean_docs(list(
+        db["staff_attendance"].find({"staff_id": str(staff_id)}).sort("date", -1).limit(days)
+    ))
 
 
-def set_staff_preference(db: Session, preference_in: StaffPreferenceCreate, updated_by=None) -> StaffPreference:
+def set_staff_preference(db: Database, preference_in: StaffPreferenceCreate, updated_by=None) -> StaffPreference:
     _get_staff_obj(db, preference_in.staff_id)
+    sid = str(preference_in.staff_id)
 
-    existing = _get_preference(db, preference_in.staff_id)
+    existing = _get_preference(db, sid)
     if existing:
-        existing.preferred_login_time = preference_in.preferred_login_time
-        existing.preferred_logout_time = preference_in.preferred_logout_time
+        update_fields = to_mongo({
+            "preferred_login_time": preference_in.preferred_login_time,
+            "preferred_logout_time": preference_in.preferred_logout_time,
+            "updated_at": datetime.utcnow(),
+        })
         if updated_by:
-            existing.updated_by = updated_by
-        db.add(existing)
-        db.commit()
-        db.refresh(existing)
-        return existing
+            update_fields["updated_by"] = str(updated_by)
+        db["staff_preferences"].update_one({"id": str(existing["id"])}, {"$set": update_fields})
+        return _get_preference(db, sid)
 
-    pref = StaffPreference(
-        staff_id=preference_in.staff_id,
-        preferred_login_time=preference_in.preferred_login_time,
-        preferred_logout_time=preference_in.preferred_logout_time,
-        updated_by=updated_by,
-    )
-    db.add(pref)
-    db.commit()
-    db.refresh(pref)
-    return pref
+    doc = to_mongo({
+        "id": new_id(),
+        "staff_id": sid,
+        "preferred_login_time": preference_in.preferred_login_time,
+        "preferred_logout_time": preference_in.preferred_logout_time,
+        "updated_by": str(updated_by) if updated_by else None,
+        "updated_at": datetime.utcnow(),
+    })
+    db["staff_preferences"].insert_one(doc)
+    return clean_doc(doc)
 
 
-def get_staff_preference(db: Session, staff_id) -> Optional[StaffPreference]:
+def get_staff_preference(db: Database, staff_id) -> Optional[StaffPreference]:
     return _get_preference(db, staff_id)
 
 
-def _compute_attendance_status(record: Optional[StaffAttendance]) -> str:
-    """Compute Present/Absent/Half-Day based on check-in and check-out times."""
-    if record is None:
-        return "Absent"
-    if record.login_time and record.logout_time:
-        return "Present"
-    if record.login_time and not record.logout_time:
-        return "Half-Day"
-    return "Absent"
+def get_monthly_attendance_report(db: Database, year: int, month: int) -> List[dict]:
+    all_staff = clean_docs(list(db["staff"].find()))
+    user_ids = [str(s["user_id"]) for s in all_staff if s.get("user_id")]
+    users_map = {
+        str(u["id"]): u
+        for u in clean_docs(list(db["users"].find({"id": {"$in": user_ids}})))
+    } if user_ids else {}
 
-
-def get_monthly_attendance_report(db: Session, year: int, month: int) -> List[dict]:
-    """Get attendance report for all staff for a given month with times."""
-    all_staff = db.query(Staff).all()
     _, last_day = monthrange(year, month)
+    start_str = date(year, month, 1).isoformat()
+    end_str = date(year, month, last_day).isoformat()
 
     result = []
     for s in all_staff:
-        name = f"{s.user.first_name} {s.user.last_name}" if s.user else "Unknown"
-        records = db.query(StaffAttendance).filter(
-            StaffAttendance.staff_id == s.id,
-            StaffAttendance.date >= date(year, month, 1),
-            StaffAttendance.date <= date(year, month, last_day),
-        ).order_by(StaffAttendance.date).all()
+        u = users_map.get(str(s.get("user_id")))
+        name = f"{u.first_name} {u.last_name}" if u else "Unknown"
+        records = clean_docs(list(
+            db["staff_attendance"].find({
+                "staff_id": str(s["id"]),
+                "date": {"$gte": start_str, "$lte": end_str},
+            }).sort("date", 1)
+        ))
 
         daily_data = {}
         for r in records:
-            daily_data[r.date.day] = r
+            d_obj = parse_date(r.get("date"))
+            if d_obj:
+                daily_data[d_obj.day] = r
 
         present = 0
         absent = 0
@@ -368,58 +371,42 @@ def get_monthly_attendance_report(db: Session, year: int, month: int) -> List[di
 
         for day in range(1, last_day + 1):
             day_date = date(year, month, day)
-            weekday = day_date.weekday()
-            if weekday >= 5:
+            if day_date.weekday() >= 5:
                 continue
 
-            rec = daily_data.get(day, None)
+            rec = daily_data.get(day)
             status = "Absent"
             login_time = None
             logout_time = None
 
             if rec:
-                # FIXED: Auto-check-out without check-in should be marked as Present
-                # Priority: If there's any check-out, the staff member is Present for the day
-                # This ensures staff who missed their check-in but checked out are marked Present
-                # rather than Absent, which matches the user's requirement:
-                # "check-out panna automatic ahh excell ahh present agiranum"
-
-                # If staff checked out (even without check-in), mark as Present
-                if rec.logout_time:
+                if rec.get("logout_time"):
                     status = "Present"
                     present += 1
-                    login_time = rec.login_time  # May be None
-                    logout_time = rec.logout_time
-                # Otherwise, use traditional logic
-                elif rec.login_time and rec.logout_time:
-                    status = "Present"
-                    present += 1
-                    login_time = rec.login_time
-                    logout_time = rec.logout_time
-                elif rec.login_time and not rec.logout_time:
+                    login_time = rec.get("login_time")
+                    logout_time = rec.get("logout_time")
+                elif rec.get("login_time") and not rec.get("logout_time"):
                     status = "Half-Day"
                     halfday += 1
-                    login_time = rec.login_time
-                    if rec.status == "Half-Day":
-                        logout_time = rec.login_time
-                elif rec.status == "Absent":
-                    absent += 1
+                    login_time = rec.get("login_time")
+                    if rec.get("status") == "Half-Day":
+                        logout_time = rec.get("login_time")
                 else:
                     absent += 1
 
             details.append({
-                "id": str(rec.id) if rec else None,
+                "id": str(rec["id"]) if rec else None,
                 "day": day,
                 "date": day_date,
                 "weekday": day_date.strftime("%A"),
                 "status": status,
                 "login_time": login_time.strftime("%H:%M:%S") if login_time else None,
                 "logout_time": logout_time.strftime("%H:%M:%S") if logout_time else None,
-                "minutes_late": rec.minutes_late if rec else 0,
+                "minutes_late": rec.get("minutes_late", 0) if rec else 0,
             })
 
         result.append({
-            "staff_id": str(s.id),
+            "staff_id": str(s["id"]),
             "staff_name": name,
             "daily_entries": details,
             "present": present,
@@ -430,20 +417,15 @@ def get_monthly_attendance_report(db: Session, year: int, month: int) -> List[di
     return result
 
 
-def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
-    """Generate Excel workbook with monthly attendance report."""
+def generate_attendance_excel(db: Database, year: int, month: int) -> io.BytesIO:
     report_data = get_monthly_attendance_report(db, year, month)
     _, last_day = monthrange(year, month)
 
     wb = Workbook()
-
-    # ── Sheet 1: Summary (Calendar Grid) ──
     ws = wb.active
     ws.title = "Summary"
-
     month_name = datetime(year, month, 1).strftime("%B %Y")
 
-    # Styles
     header_font = Font(name="Calibri", bold=True, size=11, color="FFFFFF")
     header_fill = PatternFill(start_color="4F46E5", end_color="4F46E5", fill_type="solid")
     weekend_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
@@ -457,14 +439,12 @@ def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
         bottom=Side(style="thin", color="E2E8F0"),
     )
 
-    # Title
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_day + 4)
     title_cell = ws.cell(row=1, column=1, value=f"Staff Attendance Report - {month_name}")
     title_cell.font = Font(name="Calibri", bold=True, size=14, color="1E293B")
     title_cell.alignment = Alignment(horizontal="center")
     ws.row_dimensions[1].height = 30
 
-    # Column headers
     headers = ["S.No", "Staff Name"] + [str(d) for d in range(1, last_day + 1)] + ["Present", "Absent", "Half-Day"]
     for col, h in enumerate(headers, 1):
         cell = ws.cell(row=2, column=col, value=h)
@@ -474,20 +454,15 @@ def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
         cell.border = thin_border
     ws.row_dimensions[2].height = 22
 
-    # Data rows
     for idx, entry in enumerate(report_data, 1):
         row = idx + 2
         ws.cell(row=row, column=1, value=idx).border = thin_border
         ws.cell(row=row, column=2, value=entry["staff_name"]).border = thin_border
 
-        entries_by_day = {}
-        if entry.get("daily_entries"):
-            for e in entry["daily_entries"]:
-                entries_by_day[e["day"]] = e
-
+        entries_by_day = {e["day"]: e for e in (entry.get("daily_entries") or [])}
         for day in range(1, last_day + 1):
             col = day + 2
-            e = entries_by_day.get(day, None)
+            e = entries_by_day.get(day)
             status = e["status"] if e else "Absent"
             cell = ws.cell(row=row, column=col, value=status)
             cell.border = thin_border
@@ -503,13 +478,11 @@ def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
             elif status == "Half-Day":
                 cell.fill = halfday_fill
                 cell.value = "H"
-        # Summary columns
         for col_offset, val in [(last_day + 3, entry["present"]), (last_day + 4, entry["absent"]), (last_day + 5, entry["halfday"])]:
             cell = ws.cell(row=row, column=col_offset, value=val)
             cell.border = thin_border
             cell.alignment = Alignment(horizontal="center")
 
-    # Column widths
     ws.column_dimensions["A"].width = 6
     ws.column_dimensions["B"].width = 28
     for day in range(1, last_day + 1):
@@ -518,10 +491,7 @@ def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
     ws.column_dimensions[get_column_letter(last_day + 4)].width = 10
     ws.column_dimensions[get_column_letter(last_day + 5)].width = 10
 
-    # ── Sheet 2: Details ──
     ws2 = wb.create_sheet("Details")
-
-    # Title
     ws2.merge_cells(start_row=1, start_column=1, end_row=1, end_column=7)
     t2 = ws2.cell(row=1, column=1, value=f"Detailed Attendance - {month_name}")
     t2.font = Font(name="Calibri", bold=True, size=14, color="1E293B")
@@ -538,27 +508,23 @@ def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
     ws2.row_dimensions[2].height = 22
 
     row_num = 3
-    for idx, entry in enumerate(report_data, 1):
-        entries_by_day = {}
-        if entry.get("daily_entries"):
-            for e in entry["daily_entries"]:
-                entries_by_day[e["day"]] = e
+    for entry in report_data:
+        entries_by_day = {e["day"]: e for e in (entry.get("daily_entries") or [])}
         for day in range(1, last_day + 1):
-            e = entries_by_day.get(day, None)
+            e = entries_by_day.get(day)
             if not e or e.get("status") == "Weekend":
                 continue
             status = e["status"]
             day_date = date(year, month, day)
             login_str = e.get("login_time") or ""
             logout_str = e.get("logout_time") or ""
-            day_name = day_date.strftime("%A")
 
             ws2.cell(row=row_num, column=1, value=row_num - 2).border = thin_border
             ws2.cell(row=row_num, column=2, value=entry["staff_name"]).border = thin_border
             ws2.cell(row=row_num, column=3, value=str(day_date)).border = thin_border
-            ws2.cell(row=row_num, column=4, value=day_name).border = thin_border
-            ws2.cell(row=row_num, column=5, value=login_str if login_str else "").border = thin_border
-            ws2.cell(row=row_num, column=6, value=logout_str if logout_str else "").border = thin_border
+            ws2.cell(row=row_num, column=4, value=day_date.strftime("%A")).border = thin_border
+            ws2.cell(row=row_num, column=5, value=login_str).border = thin_border
+            ws2.cell(row=row_num, column=6, value=logout_str).border = thin_border
             cell7 = ws2.cell(row=row_num, column=7, value=status)
             cell7.border = thin_border
             cell7.alignment = Alignment(horizontal="center")
@@ -578,7 +544,6 @@ def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
     ws2.column_dimensions["F"].width = 12
     ws2.column_dimensions["G"].width = 12
 
-    # Freeze panes
     ws.freeze_panes = "C3"
     ws2.freeze_panes = "C3"
 
@@ -589,12 +554,11 @@ def generate_attendance_excel(db: Session, year: int, month: int) -> io.BytesIO:
 
 
 def generate_attendance_excel_from_data(db, report_data, year, month):
-    """Generate Excel from pre-filtered report data (for staff self-report)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Summary"
 
-    last_day = calendar.monthrange(year, month)[1]
+    _, last_day = monthrange(year, month)
     month_name = datetime(year, month, 1).strftime("%B %Y")
 
     header_font = Font(name="Calibri", bold=True, size=11, color="FFFFFF")
@@ -630,14 +594,10 @@ def generate_attendance_excel_from_data(db, report_data, year, month):
         ws.cell(row=row, column=1, value=idx).border = thin_border
         ws.cell(row=row, column=2, value=entry["staff_name"]).border = thin_border
 
-        entries_by_day = {}
-        if entry.get("daily_entries"):
-            for e in entry["daily_entries"]:
-                entries_by_day[e["day"]] = e
-
+        entries_by_day = {e["day"]: e for e in (entry.get("daily_entries") or [])}
         for day in range(1, last_day + 1):
             col = day + 2
-            e = entries_by_day.get(day, None)
+            e = entries_by_day.get(day)
             status = e["status"] if e else "Absent"
             cell = ws.cell(row=row, column=col, value=status)
             cell.border = thin_border
@@ -674,57 +634,71 @@ def generate_attendance_excel_from_data(db, report_data, year, month):
     return output
 
 
-def manual_update_attendance(db, attendance_id, update_data):
-    record = db.query(StaffAttendance).filter(
-        StaffAttendance.id == attendance_id,
-    ).first()
+def manual_update_attendance(db: Database, attendance_id, update_data):
+    aid = str(attendance_id)
+    record = clean_doc(db["staff_attendance"].find_one({"id": aid}))
     if not record:
         raise HTTPException(status_code=404, detail="Attendance record not found")
 
+    updates = {}
     if update_data.status is not None:
-        record.status = update_data.status
+        updates["status"] = update_data.status
     if update_data.login_time is not None:
         try:
-            record.login_time = datetime.fromisoformat(update_data.login_time)
+            updates["login_time"] = datetime.fromisoformat(update_data.login_time)
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid login_time format")
     if update_data.logout_time is not None:
         try:
-            record.logout_time = datetime.fromisoformat(update_data.logout_time)
+            updates["logout_time"] = datetime.fromisoformat(update_data.logout_time)
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid logout_time format")
     if update_data.notes is not None:
-        record.notes = update_data.notes
+        updates["notes"] = update_data.notes
 
-    db.add(record)
-    db.commit()
-    db.refresh(record)
-    return record
+    if updates:
+        db["staff_attendance"].update_one({"id": aid}, {"$set": updates})
+    return clean_doc(db["staff_attendance"].find_one({"id": aid}))
 
 
-def get_batch_monthly_report(db, batch_id, year, month):
-    batch = db.query(Batch).filter(Batch.id == batch_id).first()
+def get_batch_monthly_report(db: Database, batch_id, year: int, month: int):
+    bid = str(batch_id)
+    batch = clean_doc(db["batches"].find_one({"id": bid}))
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
 
     _, last_day = monthrange(year, month)
-    students = batch.students
+    student_ids = [str(sid) for sid in (batch.get("student_ids") or [])]
+    students = clean_docs(list(db["students"].find({"id": {"$in": student_ids}}))) if student_ids else []
+    user_ids = [str(st["user_id"]) for st in students if st.get("user_id")]
+    users_map = {
+        str(u["id"]): u
+        for u in clean_docs(list(db["users"].find({"id": {"$in": user_ids}})))
+    } if user_ids else {}
+
+    start_str = date(year, month, 1).isoformat()
+    end_str = date(year, month, last_day).isoformat()
 
     result = []
     for student in students:
-        name = student.name or (
-            f"{student.user.first_name} {student.user.last_name}".strip()
-            if student.user else "Unknown"
+        u = users_map.get(str(student.get("user_id")))
+        name = student.get("name") or (
+            f"{u.first_name} {u.last_name}".strip() if u else "Unknown"
         )
 
-        records = db.query(Attendance).filter(
-            Attendance.student_id == student.id,
-            Attendance.batch_id == batch_id,
-            Attendance.date >= date(year, month, 1),
-            Attendance.date <= date(year, month, last_day),
-        ).order_by(Attendance.date).all()
+        records = clean_docs(list(
+            db["attendance"].find({
+                "student_id": str(student["id"]),
+                "batch_id": bid,
+                "date": {"$gte": start_str, "$lte": end_str},
+            }).sort("date", 1)
+        ))
 
-        records_by_day = {r.date.day: r for r in records}
+        records_by_day = {}
+        for r in records:
+            d_obj = parse_date(r.get("date"))
+            if d_obj:
+                records_by_day[d_obj.day] = r
 
         daily_entries = []
         daily_status = {}
@@ -734,19 +708,18 @@ def get_batch_monthly_report(db, batch_id, year, month):
 
         for day in range(1, last_day + 1):
             day_date = date(year, month, day)
-            weekday = day_date.weekday()
-            if weekday >= 5:
+            if day_date.weekday() >= 5:
                 continue
 
             rec = records_by_day.get(day)
             status = "Absent"
             if rec:
-                status = rec.status
-                if rec.status == "PRESENT":
+                status = rec["status"]
+                if status == "PRESENT":
                     present += 1
-                elif rec.status == "ABSENT":
+                elif status == "ABSENT":
                     absent += 1
-                elif rec.status == "HALF_DAY":
+                elif status == "HALF_DAY":
                     halfday += 1
 
             daily_entries.append({
@@ -758,7 +731,7 @@ def get_batch_monthly_report(db, batch_id, year, month):
             daily_status[day] = status
 
         result.append({
-            "student_id": str(student.id),
+            "student_id": str(student["id"]),
             "student_name": name,
             "daily_entries": daily_entries,
             "daily_status": daily_status,
@@ -770,21 +743,20 @@ def get_batch_monthly_report(db, batch_id, year, month):
     return result
 
 
-def generate_batch_excel(db, batch_id, year, month):
+def generate_batch_excel(db: Database, batch_id, year: int, month: int):
     report_data = get_batch_monthly_report(db, batch_id, year, month)
-    batch = db.query(Batch).filter(Batch.id == batch_id).first()
+    batch = clean_doc(db["batches"].find_one({"id": str(batch_id)}))
     _, last_day = monthrange(year, month)
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Summary"
 
-    batch_name = batch.name if batch else "Unknown"
+    batch_name = batch["name"] if batch else "Unknown"
     month_name = datetime(year, month, 1).strftime("%B %Y")
 
     header_font = Font(name="Calibri", bold=True, size=11, color="FFFFFF")
     header_fill = PatternFill(start_color="4F46E5", end_color="4F46E5", fill_type="solid")
-    weekend_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
     present_fill = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
     absent_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
     halfday_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
@@ -868,7 +840,7 @@ def generate_batch_excel(db, batch_id, year, month):
     ws2.row_dimensions[2].height = 22
 
     row_num = 3
-    for idx, entry in enumerate(report_data, 1):
+    for entry in report_data:
         for day in range(1, last_day + 1):
             status = entry["daily_status"].get(day, "Absent")
             if status == "Absent" or not status:
@@ -877,12 +849,6 @@ def generate_batch_excel(db, batch_id, year, month):
             weekday_name = day_date.strftime("%A")
             if weekday_name in ("Saturday", "Sunday"):
                 continue
-
-            rec = db.query(Attendance).filter(
-                Attendance.student_id == entry["student_id"],
-                Attendance.batch_id == batch_id,
-                Attendance.date == day_date,
-            ).first()
 
             ws2.cell(row=row_num, column=1, value=row_num - 2).border = thin_border
             ws2.cell(row=row_num, column=2, value=entry["student_name"]).border = thin_border

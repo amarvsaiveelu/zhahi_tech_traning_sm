@@ -1,8 +1,10 @@
+from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from fastapi import HTTPException
 
+from app.db.database import clean_doc, clean_docs, new_id, to_mongo
 from app.modules.placements.models import PlacementJob, PlacementApplication
 from app.modules.placements.schemas import (
     PlacementJobCreate,
@@ -10,115 +12,118 @@ from app.modules.placements.schemas import (
     PlacementApplicationCreate,
     PlacementApplicationStatusUpdate,
 )
-from app.modules.students.models import Student
-from app.modules.auth.models import User
 
-def get_jobs(db: Session, status: Optional[str] = None) -> List[PlacementJob]:
-    q = db.query(PlacementJob)
+
+def get_jobs(db: Database, status: Optional[str] = None) -> List[PlacementJob]:
+    q: dict = {}
     if status and status != "ALL":
-        q = q.filter(PlacementJob.status == status)
-    return q.order_by(PlacementJob.created_at.desc()).all()
+        q["status"] = status
+    return clean_docs(list(db["placement_jobs"].find(q).sort("created_at", -1)))
 
-def get_job(db: Session, job_id: UUID) -> Optional[PlacementJob]:
-    return db.query(PlacementJob).filter(PlacementJob.id == job_id).first()
 
-def create_job(db: Session, job_in: PlacementJobCreate, creator_id: Optional[UUID] = None) -> PlacementJob:
-    job = PlacementJob(
-        **job_in.model_dump(),
-        created_by_id=creator_id,
-    )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    return job
+def get_job(db: Database, job_id: UUID) -> Optional[PlacementJob]:
+    return clean_doc(db["placement_jobs"].find_one({"id": str(job_id)}))
 
-def update_job(db: Session, job_id: UUID, job_in: PlacementJobUpdate) -> PlacementJob:
-    job = get_job(db, job_id)
+
+def create_job(db: Database, job_in: PlacementJobCreate, creator_id: Optional[UUID] = None) -> PlacementJob:
+    now = datetime.utcnow()
+    doc = to_mongo(job_in.model_dump())
+    doc["id"] = new_id()
+    doc["created_by_id"] = str(creator_id) if creator_id else None
+    doc["created_at"] = now
+    doc["updated_at"] = now
+    db["placement_jobs"].insert_one(doc)
+    return clean_doc(doc)
+
+
+def update_job(db: Database, job_id: UUID, job_in: PlacementJobUpdate) -> PlacementJob:
+    jid = str(job_id)
+    job = get_job(db, jid)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    
-    update_data = job_in.model_dump(exclude_unset=True)
-    for field, value in update_data.items():
-        setattr(job, field, value)
-    
-    db.add(job)
-    db.commit()
-    db.refresh(job)
-    return job
 
-def delete_job(db: Session, job_id: UUID) -> bool:
-    job = get_job(db, job_id)
-    if not job:
+    update_data = to_mongo(job_in.model_dump(exclude_unset=True))
+    update_data["updated_at"] = datetime.utcnow()
+    db["placement_jobs"].update_one({"id": jid}, {"$set": update_data})
+    return get_job(db, jid)
+
+
+def delete_job(db: Database, job_id: UUID) -> bool:
+    jid = str(job_id)
+    res = db["placement_jobs"].delete_one({"id": jid})
+    if res.deleted_count == 0:
         return False
-    db.delete(job)
-    db.commit()
+    db["placement_applications"].delete_many({"job_id": jid})
     return True
 
-# Student Applications
-def apply_for_job(db: Session, app_in: PlacementApplicationCreate, user_id: UUID) -> PlacementApplication:
-    job = get_job(db, app_in.job_id)
+
+def apply_for_job(db: Database, app_in: PlacementApplicationCreate, user_id: UUID) -> PlacementApplication:
+    jid = str(app_in.job_id)
+    job = get_job(db, jid)
     if not job:
         raise HTTPException(status_code=404, detail="Placement job not found")
-    if job.status == "CLOSED":
+    if job.get("status") == "CLOSED":
         raise HTTPException(status_code=400, detail="This job opening is already closed")
 
-    student = db.query(Student).filter(Student.user_id == user_id).first()
+    student = clean_doc(db["students"].find_one({"user_id": str(user_id)}))
     if not student:
         raise HTTPException(status_code=403, detail="Student profile not found for this account")
 
-    existing = db.query(PlacementApplication).filter(
-        PlacementApplication.job_id == app_in.job_id,
-        PlacementApplication.student_id == student.id
-    ).first()
+    sid = str(student["id"])
+    existing = db["placement_applications"].find_one({"job_id": jid, "student_id": sid})
     if existing:
         raise HTTPException(status_code=400, detail="You have already applied for this position")
 
-    app_obj = PlacementApplication(
-        job_id=app_in.job_id,
-        student_id=student.id,
-        student_name=student.name,
-        student_email=student.email,
-        student_phone=student.mobile_no,
-        resume_url=app_in.resume_url,
-        portfolio_url=app_in.portfolio_url,
-        notes=app_in.notes,
-        status="APPLIED"
-    )
-    db.add(app_obj)
-    db.commit()
-    db.refresh(app_obj)
-    return app_obj
+    doc = {
+        "id": new_id(),
+        "job_id": jid,
+        "student_id": sid,
+        "student_name": student.get("name"),
+        "student_email": student.get("email"),
+        "student_phone": student.get("mobile_no"),
+        "resume_url": app_in.resume_url,
+        "portfolio_url": app_in.portfolio_url,
+        "notes": app_in.notes,
+        "status": "APPLIED",
+        "interview_date": None,
+        "remarks": None,
+        "applied_at": datetime.utcnow(),
+    }
+    db["placement_applications"].insert_one(doc)
+    return clean_doc(doc)
 
-def get_student_applications(db: Session, user_id: UUID) -> List[PlacementApplication]:
-    student = db.query(Student).filter(Student.user_id == user_id).first()
+
+def get_student_applications(db: Database, user_id: UUID) -> List[PlacementApplication]:
+    student = clean_doc(db["students"].find_one({"user_id": str(user_id)}))
     if not student:
         return []
-    return db.query(PlacementApplication).filter(
-        PlacementApplication.student_id == student.id
-    ).order_by(PlacementApplication.applied_at.desc()).all()
+    return clean_docs(list(
+        db["placement_applications"].find({"student_id": str(student["id"])}).sort("applied_at", -1)
+    ))
 
-def get_job_applications(db: Session, job_id: Optional[UUID] = None) -> List[PlacementApplication]:
-    q = db.query(PlacementApplication)
+
+def get_job_applications(db: Database, job_id: Optional[UUID] = None) -> List[PlacementApplication]:
+    q: dict = {}
     if job_id:
-        q = q.filter(PlacementApplication.job_id == job_id)
-    return q.order_by(PlacementApplication.applied_at.desc()).all()
+        q["job_id"] = str(job_id)
+    return clean_docs(list(db["placement_applications"].find(q).sort("applied_at", -1)))
+
 
 def update_application_status(
-    db: Session,
+    db: Database,
     app_id: UUID,
-    status_in: PlacementApplicationStatusUpdate
+    status_in: PlacementApplicationStatusUpdate,
 ) -> PlacementApplication:
-    app_obj = db.query(PlacementApplication).filter(PlacementApplication.id == app_id).first()
+    aid = str(app_id)
+    app_obj = clean_doc(db["placement_applications"].find_one({"id": aid}))
     if not app_obj:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    app_obj.status = status_in.status
+    updates: dict = {"status": status_in.status}
     if status_in.interview_date is not None:
-        app_obj.interview_date = status_in.interview_date
+        updates["interview_date"] = status_in.interview_date
     if status_in.remarks is not None:
-        app_obj.remarks = status_in.remarks
+        updates["remarks"] = status_in.remarks
 
-    db.add(app_obj)
-    db.commit()
-    db.refresh(app_obj)
-    return app_obj
+    db["placement_applications"].update_one({"id": aid}, {"$set": updates})
+    return clean_doc(db["placement_applications"].find_one({"id": aid}))

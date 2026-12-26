@@ -1,16 +1,13 @@
 import uuid
 from datetime import datetime, date
+import mongomock
 import pytest
 from fastapi import FastAPI, Header, HTTPException, status
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from app.db.base import Base
-from app.db.database import get_db
+from app.db.database import get_db, new_id
 from app.api.dependencies import get_current_user
-from app.modules.auth.models import Role, User
+from app.modules.auth.services import get_or_create_role, get_user_by_id
 from app.modules.counseling.router import router as counseling_router
 
 test_app = FastAPI()
@@ -19,29 +16,16 @@ test_app.include_router(counseling_router, prefix="/api/v1/counseling")
 
 @pytest.fixture()
 def test_db():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    Base.metadata.create_all(bind=engine)
-
-    db = TestingSessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-        Base.metadata.drop_all(bind=engine)
+    client = mongomock.MongoClient()
+    db = client["test_zhahisms"]
+    yield db
+    client.close()
 
 
 @pytest.fixture()
 def client(test_db):
     def override_get_db():
-        try:
-            yield test_db
-        finally:
-            pass
+        yield test_db
 
     def override_get_current_user(authorization: str | None = Header(default=None)):
         if not authorization or not authorization.startswith("Bearer "):
@@ -50,7 +34,7 @@ def client(test_db):
                 detail="Not authenticated",
             )
         user_id_str = authorization.removeprefix("Bearer ").strip()
-        user = test_db.query(User).filter(User.id == uuid.UUID(user_id_str)).first()
+        user = get_user_by_id(test_db, user_id_str)
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -66,26 +50,18 @@ def client(test_db):
 
 
 def _create_user_with_role(db, role_name: str, email: str) -> dict:
-    role = db.query(Role).filter(Role.name == role_name).first()
-    if not role:
-        role = Role(name=role_name, permissions=[])
-        db.add(role)
-        db.commit()
-        db.refresh(role)
-
-    user = User(
-        id=uuid.uuid4(),
-        email=email,
-        hashed_password="hashed-test-password",
-        first_name=role_name,
-        last_name="User",
-        is_active=True,
-        role_id=role.id,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return {"Authorization": f"Bearer {user.id}"}
+    role = get_or_create_role(db, role_name, permissions=[])
+    uid = new_id()
+    db["users"].insert_one({
+        "id": uid,
+        "email": email,
+        "hashed_password": "hashed-test-password",
+        "first_name": role_name,
+        "last_name": "User",
+        "is_active": True,
+        "role_id": role["id"],
+    })
+    return {"Authorization": f"Bearer {uid}"}
 
 
 def test_public_counseling_enquire_success_and_unique_ids(client):

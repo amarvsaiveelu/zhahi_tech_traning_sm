@@ -1,14 +1,13 @@
+import re
 import secrets
 from typing import List, Optional
-from sqlalchemy import or_, func
-from sqlalchemy.orm import Session
 from fastapi import HTTPException
+from pymongo.database import Database
 
+from app.db.database import clean_doc, clean_docs, new_id, to_mongo
 from app.modules.students.models import Student
-from app.modules.students.models_fee import FeePayment
-from app.modules.students.models_leave import StudentLeave
 from app.modules.students.schemas import StudentCreate, StudentUpdate
-from app.modules.auth.models import User, Role
+from app.modules.auth.services import get_or_create_role
 from app.core.security import get_password_hash
 
 
@@ -16,166 +15,178 @@ def _calc_pending_fees(total_fees: float, paid_fees: float) -> float:
     return max(total_fees - paid_fees, 0.0)
 
 
-def get_student(db: Session, student_id: str) -> Optional[Student]:
-    return db.query(Student).filter(Student.id == student_id).first()
+def _attach_user_with_role(db: Database, docs: List[Student]) -> List[Student]:
+    uids = [str(d["user_id"]) for d in docs if d.get("user_id")]
+    user_map = {}
+    if uids:
+        users = clean_docs(list(db["users"].find({"id": {"$in": uids}})))
+        role_ids = {u.get("role_id") for u in users if u.get("role_id") is not None}
+        role_map = {}
+        if role_ids:
+            for r in clean_docs(list(db["roles"].find({"id": {"$in": list(role_ids)}}))):
+                role_map[r["id"]] = r
+        for u in users:
+            u["role"] = role_map.get(u.get("role_id"))
+            user_map[str(u["id"])] = u
+    for d in docs:
+        d["user"] = user_map.get(str(d.get("user_id")))
+    return docs
 
-def get_students(db: Session, search: Optional[str] = None, skip: int = 0, limit: int = 100) -> List[Student]:
-    query = db.query(Student).join(User, Student.user_id == User.id, isouter=True)
+
+def get_student(db: Database, student_id: str) -> Optional[Student]:
+    doc = clean_doc(db["students"].find_one({"id": str(student_id)}))
+    if not doc:
+        return None
+    return _attach_user_with_role(db, [doc])[0]
+
+
+def get_students(db: Database, search: Optional[str] = None, skip: int = 0, limit: int = 100) -> List[Student]:
+    query = {}
     if search:
-        q = f"%{search.lower()}%"
-        query = query.filter(or_(
-            func.lower(Student.name).like(q),
-            func.lower(Student.mobile_no).like(q),
-            func.lower(Student.email).like(q),
-            func.lower(Student.course_name).like(q),
-            func.lower(Student.batch).like(q),
-            func.lower(Student.mode).like(q),
-            func.lower(User.email).like(q),
-        ))
-    return query.offset(skip).limit(limit).all()
+        regex = {"$regex": re.escape(search.strip()), "$options": "i"}
+        matching_users = list(db["users"].find({"email": regex}, {"id": 1}))
+        matching_uids = [str(u["id"]) for u in matching_users]
+        or_clauses = [
+            {"name": regex},
+            {"mobile_no": regex},
+            {"email": regex},
+            {"course_name": regex},
+            {"batch": regex},
+            {"mode": regex},
+        ]
+        if matching_uids:
+            or_clauses.append({"user_id": {"$in": matching_uids}})
+        query = {"$or": or_clauses}
+
+    docs = clean_docs(list(db["students"].find(query).skip(skip).limit(limit)))
+    return _attach_user_with_role(db, docs)
 
 
-def get_students_by_status(db: Session, status: str, skip: int = 0, limit: int = 100) -> List[Student]:
-    return db.query(Student).filter(Student.status == status).offset(skip).limit(limit).all()
+def get_students_by_status(db: Database, status: str, skip: int = 0, limit: int = 100) -> List[Student]:
+    docs = clean_docs(list(db["students"].find({"status": status}).skip(skip).limit(limit)))
+    return _attach_user_with_role(db, docs)
 
 
-def create_student(db: Session, student_in: StudentCreate) -> Student:
-    if db.query(User).filter(User.email == student_in.email).first():
+def create_student(db: Database, student_in: StudentCreate) -> Student:
+    if db["users"].find_one({"email": student_in.email}):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     try:
-        student_role = db.query(Role).filter(Role.name == "Student").first()
-        if not student_role:
-            student_role = Role(name="Student", permissions=["read:self"])
-            db.add(student_role)
-            db.flush()
+        student_role = get_or_create_role(db, "Student", permissions=["read:self"])
 
-        user_obj = User(
-            email=student_in.email,
-            hashed_password=get_password_hash(secrets.token_urlsafe(24)),
-            first_name=student_in.name,
-            last_name="",
-            role_id=student_role.id,
-            is_active=True
-        )
-        db.add(user_obj)
-        db.flush()
+        user_doc = {
+            "id": new_id(),
+            "email": student_in.email,
+            "hashed_password": get_password_hash(secrets.token_urlsafe(24)),
+            "first_name": student_in.name,
+            "last_name": "",
+            "role_id": student_role["id"],
+            "is_active": True,
+        }
+        db["users"].insert_one(user_doc)
 
         total = student_in.total_fees or 0.0
         paid = student_in.paid_fees or 0.0
         pending = _calc_pending_fees(total, paid)
 
-        student_obj = Student(
-            user_id=user_obj.id,
-            name=student_in.name,
-            date_of_birth=student_in.date_of_birth,
-            mobile_no=student_in.mobile_no,
-            email=student_in.email,
-            institute_name=student_in.institute_name,
-            work_experience=student_in.work_experience,
-            qualification=student_in.qualification,
-            year_of_completion=student_in.year_of_completion,
-            address=student_in.address,
-            joining_date=student_in.joining_date,
-            batch=student_in.batch,
-            mode=student_in.mode,
-            course_name=student_in.course_name,
-            time=student_in.time,
-            english=student_in.english,
-            certificate_no=student_in.certificate_no,
-            issue_date=student_in.issue_date,
-            collected_date=student_in.collected_date,
-            proof=student_in.proof or {},
-            status=student_in.status or "Current",
-            payment_type=student_in.payment_type or "monthly",
-            total_fees=total,
-            paid_fees=paid,
-            pending_fees=pending,
-        )
-        db.add(student_obj)
-        db.commit()
-        db.refresh(student_obj)
+        student_doc = to_mongo({
+            "id": new_id(),
+            "user_id": user_doc["id"],
+            "name": student_in.name,
+            "date_of_birth": student_in.date_of_birth,
+            "mobile_no": student_in.mobile_no,
+            "email": student_in.email,
+            "institute_name": student_in.institute_name,
+            "work_experience": student_in.work_experience,
+            "qualification": student_in.qualification,
+            "year_of_completion": student_in.year_of_completion,
+            "address": student_in.address,
+            "joining_date": student_in.joining_date,
+            "batch": student_in.batch,
+            "mode": student_in.mode,
+            "course_name": student_in.course_name,
+            "time": student_in.time,
+            "duration": student_in.duration,
+            "actual_start_month": student_in.actual_start_month,
+            "actual_end_month": student_in.actual_end_month,
+            "github_url": student_in.github_url,
+            "linkedin_url": student_in.linkedin_url,
+            "project_count": student_in.project_count or 0,
+            "english": student_in.english,
+            "certificate_no": student_in.certificate_no,
+            "issue_date": student_in.issue_date,
+            "collected_date": student_in.collected_date,
+            "proof": student_in.proof or {},
+            "status": student_in.status or "Current",
+            "payment_type": student_in.payment_type or "monthly",
+            "total_fees": total,
+            "paid_fees": paid,
+            "pending_fees": pending,
+            "is_certificate_approved": False,
+            "resource_access_status": "LOCKED",
+        })
+        db["students"].insert_one(student_doc)
 
-        # Notify all admins
         from app.modules.notifications.services import notify_admins
         notify_admins(
             db,
             title="🎓 New Student Enrolled",
             message=f"{student_in.name} has been enrolled in {student_in.course_name or 'a course'}",
             notif_type="enrollment",
-            related_id=str(student_obj.id)
+            related_id=student_doc["id"],
         )
 
-        return student_obj
+        return get_student(db, student_doc["id"])
+    except HTTPException:
+        raise
     except Exception as e:
-        db.rollback()
         raise HTTPException(status_code=500, detail=f"Database transaction failed: {str(e)}")
 
 
-def update_student(db: Session, db_student: Student, student_in: StudentUpdate) -> Student:
+def update_student(db: Database, db_student: Student, student_in: StudentUpdate) -> Student:
     update_data = student_in.model_dump(exclude_unset=True)
+    sid = str(db_student["id"])
+    uid = str(db_student["user_id"]) if db_student.get("user_id") else None
 
-    if "email" in update_data:
+    if "email" in update_data and uid:
         new_email = update_data["email"]
-        existing_user = db.query(User).filter(User.email == new_email, User.id != db_student.user_id).first()
+        existing_user = db["users"].find_one({"email": new_email, "id": {"$ne": uid}})
         if existing_user:
             raise HTTPException(status_code=400, detail="Email already registered")
 
+    user_updates = {}
     if "name" in update_data:
-        user_obj = db.query(User).filter(User.id == db_student.user_id).first()
-        if user_obj:
-            user_obj.first_name = update_data["name"]
-            user_obj.last_name = ""
-            db.add(user_obj)
-
+        user_updates["first_name"] = update_data["name"]
+        user_updates["last_name"] = ""
     if "email" in update_data:
-        user_obj = db.query(User).filter(User.id == db_student.user_id).first()
-        if user_obj:
-            user_obj.email = update_data["email"]
-            db.add(user_obj)
+        user_updates["email"] = update_data["email"]
+    if user_updates and uid:
+        db["users"].update_one({"id": uid}, {"$set": user_updates})
 
-    for field, value in update_data.items():
-        setattr(db_student, field, value)
+    total = update_data.get("total_fees", db_student.get("total_fees")) or 0.0
+    paid = update_data.get("paid_fees", db_student.get("paid_fees")) or 0.0
+    update_data["pending_fees"] = _calc_pending_fees(total, paid)
 
-    total = update_data.get("total_fees", db_student.total_fees) or 0.0
-    paid = update_data.get("paid_fees", db_student.paid_fees) or 0.0
-    db_student.pending_fees = _calc_pending_fees(total, paid)
-
-    db.add(db_student)
-    db.commit()
-    db.refresh(db_student)
-    return db_student
+    db["students"].update_one({"id": sid}, {"$set": to_mongo(update_data)})
+    return get_student(db, sid)
 
 
-def delete_student(db: Session, student_id: str) -> bool:
+def delete_student(db: Database, student_id: str) -> bool:
     db_student = get_student(db, student_id)
     if not db_student:
         return False
 
-    from app.modules.students.models_fee import FeePayment
-    from app.modules.students.models_leave import StudentLeave
-    from app.modules.batches.models import batch_student
-    from app.modules.attendance.models import Attendance
-    from app.modules.students.models_portal import (
-        StudentAssignmentSubmission,
-        StudentProject,
-        StudentAssessmentResult
-    )
+    sid = str(db_student["id"])
+    db["fee_payments"].delete_many({"student_id": sid})
+    db["student_leaves"].delete_many({"student_id": sid})
+    db["batches"].update_many({"student_ids": sid}, {"$pull": {"student_ids": sid}})
+    db["attendance"].delete_many({"student_id": sid})
+    db["student_assignment_submissions"].delete_many({"student_id": sid})
+    db["student_projects"].delete_many({"student_id": sid})
+    db["student_assessment_results"].delete_many({"student_id": sid})
 
-    # Clean up all related student records
-    db.query(FeePayment).filter(FeePayment.student_id == db_student.id).delete()
-    db.query(StudentLeave).filter(StudentLeave.student_id == db_student.id).delete()
-    db.execute(batch_student.delete().where(batch_student.c.student_id == db_student.id))
-    db.query(Attendance).filter(Attendance.student_id == db_student.id).delete()
-    db.query(StudentAssignmentSubmission).filter(StudentAssignmentSubmission.student_id == db_student.id).delete()
-    db.query(StudentProject).filter(StudentProject.student_id == db_student.id).delete()
-    db.query(StudentAssessmentResult).filter(StudentAssessmentResult.student_id == db_student.id).delete()
+    if db_student.get("user_id"):
+        db["users"].update_one({"id": str(db_student["user_id"])}, {"$set": {"is_active": False}})
 
-    db_user = db.query(User).filter(User.id == db_student.user_id).first()
-    if db_user:
-        db_user.is_active = False
-        db.add(db_user)
-
-    db.delete(db_student)
-    db.commit()
+    db["students"].delete_one({"id": sid})
     return True

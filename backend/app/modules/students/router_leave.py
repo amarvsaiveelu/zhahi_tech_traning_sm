@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from uuid import UUID
 
 from app.db.database import get_db
@@ -13,7 +13,7 @@ router = APIRouter()
 @router.post("", response_model=schemas_leave.StudentLeaveResponse)
 def request_leave(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     leave_in: schemas_leave.StudentLeaveCreate,
     current_user: User = Depends(get_current_user)
 ):
@@ -23,7 +23,7 @@ def request_leave(
 @router.get("/my/{student_id}")
 def get_my_leaves(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student_id: UUID,
     current_user: User = Depends(get_current_user)
 ):
@@ -33,7 +33,7 @@ def get_my_leaves(
 @router.get("/pending")
 def get_pending_leaves(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_permissions(["*"]))
 ):
     return services_leave.get_pending_leaves(db)
@@ -42,7 +42,7 @@ def get_pending_leaves(
 @router.put("/{leave_id}/approve")
 def approve_leave(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     leave_id: UUID,
     current_user: User = Depends(require_permissions(["*"]))
 ):
@@ -53,7 +53,7 @@ def approve_leave(
 @router.put("/{leave_id}/reject")
 def reject_leave(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     leave_id: UUID,
     current_user: User = Depends(require_permissions(["*"]))
 ):

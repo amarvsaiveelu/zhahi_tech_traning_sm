@@ -1,115 +1,115 @@
-from typing import List, Optional
-from datetime import date
-from sqlalchemy.orm import Session
+from typing import List
+from datetime import datetime
+from pymongo.database import Database
 from fastapi import HTTPException
 
+from app.db.database import clean_doc, clean_docs, new_id, to_mongo
 from app.modules.students.models_leave import StudentLeave
-from app.modules.students.models import Student
-from app.modules.students.schemas_leave import StudentLeaveCreate, StudentLeaveUpdate
-from app.modules.auth.models import User, Role
+from app.modules.students.schemas_leave import StudentLeaveCreate
 
 
-def request_leave(db: Session, leave_in: StudentLeaveCreate) -> StudentLeave:
-    student = db.query(Student).filter(Student.id == leave_in.student_id).first()
+def request_leave(db: Database, leave_in: StudentLeaveCreate) -> StudentLeave:
+    sid = str(leave_in.student_id)
+    student = clean_doc(db["students"].find_one({"id": sid}))
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
     if leave_in.end_date < leave_in.start_date:
         raise HTTPException(status_code=400, detail="End date must be after start date")
 
-    leave = StudentLeave(
-        student_id=leave_in.student_id,
-        start_date=leave_in.start_date,
-        end_date=leave_in.end_date,
-        reason=leave_in.reason,
-        status="Pending",
-    )
-    db.add(leave)
-    db.flush()
+    leave_doc = to_mongo({
+        "id": new_id(),
+        "student_id": sid,
+        "start_date": leave_in.start_date,
+        "end_date": leave_in.end_date,
+        "reason": leave_in.reason,
+        "status": "Pending",
+        "approved_by": None,
+        "created_at": datetime.utcnow(),
+    })
+    db["student_leaves"].insert_one(leave_doc)
 
-    # Notify all admins
     from app.modules.notifications.services import create_notification
     from app.modules.notifications.schemas import NotificationCreate
-    admin_roles = db.query(Role).filter(Role.name.in_(["SuperAdmin", "Admin"])).all()
-    admin_role_ids = [r.id for r in admin_roles]
-    admins = db.query(User).filter(User.role_id.in_(admin_role_ids), User.is_active == True).all()
-    student_name = student.name or "Unknown"
+    admin_roles = list(db["roles"].find({"name": {"$in": ["SuperAdmin", "Admin"]}}))
+    admin_role_ids = [r["id"] for r in admin_roles]
+    admins = list(db["users"].find({"role_id": {"$in": admin_role_ids}, "is_active": True})) if admin_role_ids else []
+    student_name = student.get("name") or "Unknown"
     for admin in admins:
         create_notification(db, NotificationCreate(
-            user_id=admin.id,
+            user_id=admin["id"],
             title="Leave Request",
-            message=f"{student_name} requested leave from {leave.start_date} to {leave.end_date}",
+            message=f"{student_name} requested leave from {leave_doc['start_date']} to {leave_doc['end_date']}",
             type="leave",
-            related_id=str(leave.id),
+            related_id=leave_doc["id"],
         ))
 
-    db.commit()
-    db.refresh(leave)
-    return leave
+    return clean_doc(leave_doc)
 
 
-def get_student_leaves(db: Session, student_id) -> List[dict]:
-    leaves = db.query(StudentLeave).filter(
-        StudentLeave.student_id == student_id
-    ).order_by(StudentLeave.created_at.desc()).all()
+def get_student_leaves(db: Database, student_id) -> List[dict]:
+    leaves = clean_docs(list(
+        db["student_leaves"].find({"student_id": str(student_id)}).sort("created_at", -1)
+    ))
     result = []
     for l in leaves:
-        student = db.query(Student).filter(Student.id == l.student_id).first()
+        student = clean_doc(db["students"].find_one({"id": str(l["student_id"])}))
         result.append({
-            "id": str(l.id),
-            "student_id": str(l.student_id),
-            "student_name": student.name if student else "Unknown",
-            "start_date": str(l.start_date),
-            "end_date": str(l.end_date),
-            "reason": l.reason,
-            "status": l.status,
-            "approved_by": str(l.approved_by) if l.approved_by else None,
-            "created_at": str(l.created_at) if l.created_at else None,
+            "id": str(l["id"]),
+            "student_id": str(l["student_id"]),
+            "student_name": student["name"] if student else "Unknown",
+            "start_date": str(l["start_date"]),
+            "end_date": str(l["end_date"]),
+            "reason": l["reason"],
+            "status": l["status"],
+            "approved_by": str(l["approved_by"]) if l.get("approved_by") else None,
+            "created_at": str(l["created_at"]) if l.get("created_at") else None,
         })
     return result
 
 
-def get_pending_leaves(db: Session) -> List[dict]:
-    leaves = db.query(StudentLeave).filter(
-        StudentLeave.status == "Pending"
-    ).order_by(StudentLeave.created_at.desc()).all()
+def get_pending_leaves(db: Database) -> List[dict]:
+    leaves = clean_docs(list(
+        db["student_leaves"].find({"status": "Pending"}).sort("created_at", -1)
+    ))
     result = []
     for l in leaves:
-        student = db.query(Student).filter(Student.id == l.student_id).first()
+        student = clean_doc(db["students"].find_one({"id": str(l["student_id"])}))
         result.append({
-            "id": str(l.id),
-            "student_id": str(l.student_id),
-            "student_name": student.name if student else "Unknown",
-            "start_date": str(l.start_date),
-            "end_date": str(l.end_date),
-            "reason": l.reason,
-            "status": l.status,
-            "created_at": str(l.created_at) if l.created_at else None,
+            "id": str(l["id"]),
+            "student_id": str(l["student_id"]),
+            "student_name": student["name"] if student else "Unknown",
+            "start_date": str(l["start_date"]),
+            "end_date": str(l["end_date"]),
+            "reason": l["reason"],
+            "status": l["status"],
+            "created_at": str(l["created_at"]) if l.get("created_at") else None,
         })
     return result
 
 
-def approve_leave(db: Session, leave_id, approved_by) -> StudentLeave:
-    leave = db.query(StudentLeave).filter(StudentLeave.id == leave_id).first()
+def approve_leave(db: Database, leave_id, approved_by) -> StudentLeave:
+    lid = str(leave_id)
+    leave = clean_doc(db["student_leaves"].find_one({"id": lid}))
     if not leave:
         raise HTTPException(status_code=404, detail="Leave request not found")
-    if leave.status != "Pending":
+    if leave["status"] != "Pending":
         raise HTTPException(status_code=400, detail="Leave already processed")
-    leave.status = "Approved"
-    leave.approved_by = approved_by
-    db.add(leave)
-    db.commit()
-    db.refresh(leave)
-    return leave
+    db["student_leaves"].update_one(
+        {"id": lid},
+        {"$set": {"status": "Approved", "approved_by": str(approved_by)}},
+    )
+    return clean_doc(db["student_leaves"].find_one({"id": lid}))
 
 
-def reject_leave(db: Session, leave_id) -> StudentLeave:
-    leave = db.query(StudentLeave).filter(StudentLeave.id == leave_id).first()
+def reject_leave(db: Database, leave_id) -> StudentLeave:
+    lid = str(leave_id)
+    leave = clean_doc(db["student_leaves"].find_one({"id": lid}))
     if not leave:
         raise HTTPException(status_code=404, detail="Leave request not found")
-    if leave.status != "Pending":
+    if leave["status"] != "Pending":
         raise HTTPException(status_code=400, detail="Leave already processed")
-    leave.status = "Rejected"
-    db.add(leave)
-    db.commit()
-    db.refresh(leave)
-    return leave
+    db["student_leaves"].update_one(
+        {"id": lid},
+        {"$set": {"status": "Rejected"}},
+    )
+    return clean_doc(db["student_leaves"].find_one({"id": lid}))

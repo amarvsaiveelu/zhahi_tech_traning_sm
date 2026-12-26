@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 from typing import List
 from uuid import UUID
 
@@ -14,7 +14,7 @@ router = APIRouter()
 @router.post("/pay", response_model=schemas_fee.FeePaymentResponse)
 def record_payment(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     payment_in: schemas_fee.FeePaymentCreate,
     current_user: User = Depends(require_permissions(["students.create"]))
 ):
@@ -24,7 +24,7 @@ def record_payment(
 @router.get("/student/{student_id}", response_model=List[schemas_fee.FeePaymentResponse])
 def get_student_payments(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student_id: UUID,
     current_user: User = Depends(get_current_user)
 ):
@@ -34,7 +34,7 @@ def get_student_payments(
 @router.get("/receipt/{receipt_no}", response_model=schemas_fee.FeePaymentResponse)
 def get_receipt(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     receipt_no: str,
     current_user: User = Depends(get_current_user)
 ):
@@ -47,7 +47,7 @@ def get_receipt(
 @router.get("/pending")
 def get_pending_fees(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_permissions(["*"]))
 ):
     return services_fee.get_pending_fees_students(db)
@@ -56,7 +56,7 @@ def get_pending_fees(
 @router.get("/summary")
 def get_fee_summary(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(require_permissions(["*"]))
 ):
     return services_fee.get_fee_collection_summary(db)

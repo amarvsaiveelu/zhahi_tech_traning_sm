@@ -1,24 +1,9 @@
 import json
 import re
-try:
-    import google.generativeai as genai
-except Exception:
-    genai = None
-from sqlalchemy.orm import Session
-from datetime import date, datetime, timedelta
-from sqlalchemy import func
+from pymongo.database import Database
+from datetime import date, datetime
 from app.core.config import settings
-from app.modules.staff.models import Staff
-from app.modules.staff.models_task import Task
-from app.modules.staff.models_attendance import StaffAttendance
-from app.modules.attendance.models import Attendance
-from app.modules.students.models import Student
-from app.modules.students.models_fee import FeePayment
-from app.modules.students.models_leave import StudentLeave
-from app.modules.courses.models import Course
-from app.modules.batches.models import Batch, batch_student
-from app.modules.batches.models_report import BatchDailyReport
-from app.modules.auth.models import User
+from app.db.database import clean_doc, clean_docs, get_next_sequence, new_id, to_mongo
 
 SYSTEM_PROMPT = """
 You are **Zhahi Tech Training AI Agent** — the intelligent operations manager for Zhahi Tech Training.
@@ -302,113 +287,124 @@ ACTION_KEYWORDS = {
 }
 
 
-def _gather_system_context(db: Session) -> dict:
+def _gather_system_context(db: Database) -> dict:
     """Gather live system data for the AI agent to use as context."""
-    total_students = db.query(Student).count()
-    total_staff = db.query(Staff).count()
-    total_courses = db.query(Course).count()
-    total_batches = db.query(Batch).filter(Batch.is_active == True).count()
-    total_tasks = db.query(Task).count()
-    pending_tasks = db.query(Task).filter(Task.status == "PENDING").count()
-    completed_tasks = db.query(Task).filter(Task.status == "COMPLETED").count()
+    total_students = db["students"].count_documents({})
+    total_staff = db["staff"].count_documents({})
+    total_courses = db["courses"].count_documents({})
+    total_batches = db["batches"].count_documents({"is_active": True})
+    total_tasks = db["tasks"].count_documents({})
+    pending_tasks = db["tasks"].count_documents({"status": "PENDING"})
+    completed_tasks = db["tasks"].count_documents({"status": "COMPLETED"})
 
     today = date.today()
-    today_records = db.query(Attendance).filter(Attendance.date == today).all()
+    today_str = today.isoformat()
+    today_records = clean_docs(list(db["attendance"].find({"date": today_str})))
     today_present = sum(1 for r in today_records if r.status == "PRESENT")
     today_absent = sum(1 for r in today_records if r.status == "ABSENT")
 
+    students_map = {str(s["id"]): s for s in clean_docs(list(db["students"].find()))}
+    users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
+    staff_map = {str(s["id"]): s for s in clean_docs(list(db["staff"].find()))}
+
     low_attendance_students = []
-    all_students = db.query(Student).all()
-    for s in all_students:
-        total_att = db.query(Attendance).filter(Attendance.student_id == s.id).count()
-        present_att = db.query(Attendance).filter(
-            Attendance.student_id == s.id, Attendance.status == "PRESENT"
-        ).count()
-        if total_att > 0 and (present_att / total_att) < 0.75:
-            pct = round((present_att / total_att) * 100, 1)
+    att_agg = list(db["attendance"].aggregate([
+        {
+            "$group": {
+                "_id": "$student_id",
+                "total_att": {"$sum": 1},
+                "present_att": {"$sum": {"$cond": [{"$eq": ["$status", "PRESENT"]}, 1, 0]}},
+            }
+        }
+    ]))
+    for row in att_agg:
+        st = students_map.get(str(row["_id"]))
+        if st and row["total_att"] > 0 and (row["present_att"] / row["total_att"]) < 0.75:
+            pct = round((row["present_att"] / row["total_att"]) * 100, 1)
             low_attendance_students.append({
-                "name": s.name,
-                "email": s.email,
+                "name": st.name,
+                "email": st.email,
                 "attendance_pct": pct,
-                "total_classes": total_att,
-                "present": present_att,
+                "total_classes": row["total_att"],
+                "present": row["present_att"],
             })
 
-    recent_students = []
-    for s in db.query(Student).order_by(Student.id.desc()).limit(5).all():
-        recent_students.append({
+    recent_students = [
+        {
             "name": s.name,
             "email": s.email,
             "course": s.course_name,
             "batch": s.batch,
             "joining_date": str(s.joining_date),
-        })
+        }
+        for s in clean_docs(list(db["students"].find().sort("_id", -1).limit(5)))
+    ]
 
     active_batches = []
-    for b in db.query(Batch).filter(Batch.is_active == True).all():
-        enrolled = db.query(func.count(batch_student.c.student_id)).filter(
-            batch_student.c.batch_id == b.id
-        ).scalar() or 0
-        trainer_name = ""
-        if b.trainer and b.trainer.user:
-            trainer_name = f"{b.trainer.user.first_name} {b.trainer.user.last_name}"
+    for b in clean_docs(list(db["batches"].find({"is_active": True}))):
+        enrolled = len(b.get("student_ids") or [])
+        st_rec = staff_map.get(str(b.get("staff_id"))) if b.get("staff_id") else None
+        u = users_map.get(str(st_rec.get("user_id"))) if st_rec else None
+        trainer_name = f"{u.first_name} {u.last_name}" if u else "Unassigned"
         active_batches.append({
             "name": b.name,
             "course_id": b.course_id,
-            "trainer": trainer_name or "Unassigned",
+            "trainer": trainer_name,
             "enrolled": enrolled,
-            "max_students": b.max_students,
+            "max_students": b.get("max_students", 30),
             "start_date": str(b.start_date),
             "end_date": str(b.end_date),
         })
 
     staff_list = []
-    for s in db.query(Staff).all():
+    for s in staff_map.values():
+        u = users_map.get(str(s.get("user_id")))
         staff_list.append({
             "id": str(s.id),
-            "name": f"{s.user.first_name} {s.user.last_name}" if s.user else "Unknown",
+            "name": f"{u.first_name} {u.last_name}" if u else "Unknown",
             "department": s.department,
             "designation": s.designation,
-            "email": s.user.email if s.user else "",
+            "email": u.email if u else "",
         })
 
-    courses_list = []
-    for c in db.query(Course).all():
-        courses_list.append({
+    courses_list = [
+        {
             "id": c.id,
             "name": c.name,
             "duration_weeks": c.duration_weeks,
             "fees": c.fees,
-            "description": c.description or "",
-            "is_active": c.is_active,
-        })
+            "description": c.get("description") or "",
+            "is_active": c.get("is_active", True),
+        }
+        for c in clean_docs(list(db["courses"].find()))
+    ]
 
     pending_task_details = []
-    for t in db.query(Task).filter(Task.status == "PENDING").all():
-        staff_name = "Unknown"
-        if t.assigned_to and t.assigned_to.user:
-            staff_name = f"{t.assigned_to.user.first_name} {t.assigned_to.user.last_name}"
+    for t in clean_docs(list(db["tasks"].find({"status": "PENDING"}))):
+        st_rec = staff_map.get(str(t.get("assigned_to_id")))
+        u = users_map.get(str(st_rec.get("user_id"))) if st_rec else None
+        staff_name = f"{u.first_name} {u.last_name}" if u else "Unknown"
         pending_task_details.append({
             "id": str(t.id),
             "title": t.title,
-            "description": t.description or "",
+            "description": t.get("description") or "",
             "assigned_to": staff_name,
-            "due_date": str(t.due_date) if t.due_date else "No due date",
-            "created_at": str(t.created_at) if t.created_at else "",
-            "is_ai_generated": t.is_ai_generated,
+            "due_date": str(t["due_date"]) if t.get("due_date") else "No due date",
+            "created_at": str(t["created_at"]) if t.get("created_at") else "",
+            "is_ai_generated": t.get("is_ai_generated"),
         })
 
-    total_fees_collected = db.query(func.coalesce(func.sum(FeePayment.amount), 0.0)).scalar()
-    total_fees_pending = db.query(func.coalesce(func.sum(Student.pending_fees), 0.0)).scalar()
-    students_with_pending = db.query(Student).filter(Student.pending_fees > 0).count()
+    coll_agg = list(db["fee_payments"].aggregate([{"$group": {"_id": None, "total": {"$sum": "$amount"}}}]))
+    total_fees_collected = float(coll_agg[0]["total"]) if coll_agg else 0.0
+    pend_agg = list(db["students"].aggregate([{"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$pending_fees", 0.0]}}}}]))
+    total_fees_pending = float(pend_agg[0]["total"]) if pend_agg else 0.0
+    students_with_pending = db["students"].count_documents({"pending_fees": {"$gt": 0}})
 
-    today_staff = db.query(StaffAttendance).filter(StaffAttendance.date == today).count()
-    total_staff_count = db.query(Staff).count()
-
-    pending_leaves = db.query(StudentLeave).filter(StudentLeave.status == "Pending").count()
+    today_staff = db["staff_attendance"].count_documents({"date": today_str})
+    pending_leaves = db["student_leaves"].count_documents({"status": "Pending"})
 
     return {
-        "snapshot_date": str(today),
+        "snapshot_date": today_str,
         "total_students": total_students,
         "total_staff": total_staff,
         "total_courses": total_courses,
@@ -430,35 +426,37 @@ def _gather_system_context(db: Session) -> dict:
         "total_fees_pending": total_fees_pending,
         "students_with_pending_fees": students_with_pending,
         "today_staff_present": today_staff,
-        "total_staff_count": total_staff_count,
+        "total_staff_count": total_staff,
         "pending_leave_requests": pending_leaves,
     }
 
 
-def _execute_action(db: Session, action: str, params: dict, current_user_id: str) -> tuple[str, dict]:
+def _execute_action(db: Database, action: str, params: dict, current_user_id: str) -> tuple[str, dict]:
     """Execute a system action and return (formatted_result, raw_data)."""
 
     if action == "get_reports":
-        tasks = db.query(Task).filter(Task.status == "PENDING").all()
+        tasks = clean_docs(list(db["tasks"].find({"status": "PENDING"})))
         if not tasks:
             return "No pending tasks right now.", {"pending_tasks": [], "count": 0}
+        staff_map = {str(s["id"]): s for s in clean_docs(list(db["staff"].find()))}
+        users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
         report_lines = [f"Report: {len(tasks)} Pending Task(s)\n"]
         task_data = []
         for t in tasks:
-            staff_name = "Unknown"
-            if t.assigned_to and t.assigned_to.user:
-                staff_name = f"{t.assigned_to.user.first_name} {t.assigned_to.user.last_name}"
+            st_rec = staff_map.get(str(t.get("assigned_to_id")))
+            u = users_map.get(str(st_rec.get("user_id"))) if st_rec else None
+            staff_name = f"{u.first_name} {u.last_name}" if u else "Unknown"
             task_data.append({
                 "title": t.title, "assigned_to": staff_name,
-                "due_date": str(t.due_date) if t.due_date else "None",
-                "is_ai_generated": t.is_ai_generated,
+                "due_date": str(t["due_date"]) if t.get("due_date") else "None",
+                "is_ai_generated": t.get("is_ai_generated"),
             })
-            report_lines.append(f"- {t.title} -> {staff_name} (Due: {t.due_date or 'None'})")
+            report_lines.append(f"- {t.title} -> {staff_name} (Due: {t.get('due_date') or 'None'})")
         return "\n".join(report_lines), {"pending_tasks": task_data, "count": len(tasks)}
 
     elif action == "get_attendance":
         today = date.today()
-        records = db.query(Attendance).filter(Attendance.date == today).all()
+        records = clean_docs(list(db["attendance"].find({"date": today.isoformat()})))
         present = [r for r in records if r.status == "PRESENT"]
         absent = [r for r in records if r.status == "ABSENT"]
         late = [r for r in records if r.status == "LATE"]
@@ -479,60 +477,62 @@ def _execute_action(db: Session, action: str, params: dict, current_user_id: str
         lines = [f"Student List ({len(students)} found):"]
         s_data = []
         for s in students:
-            name = s.name or (f"{s.user.first_name} {s.user.last_name}" if s.user else "Unknown")
+            u = s.get("user")
+            name = s.get("name") or (f"{u.first_name} {u.last_name}" if u else "Unknown")
             s_data.append({"name": name, "email": s.email, "course": s.course_name, "batch": s.batch})
             lines.append(f"- {name} | {s.course_name} | Batch: {s.batch} | {s.email}")
         return "\n".join(lines), {"students": s_data, "count": len(students)}
 
     elif action == "get_staff":
         search = params.get("search", "")
-        staff_list = db.query(Staff).all()
+        staff_list = clean_docs(list(db["staff"].find()))
+        users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
         results = []
         for s in staff_list:
-            name = f"{s.user.first_name} {s.user.last_name}" if s.user else "Unknown"
+            u = users_map.get(str(s.get("user_id")))
+            name = f"{u.first_name} {u.last_name}" if u else "Unknown"
             if search and search.lower() not in name.lower() and search.lower() not in s.department.lower():
                 continue
-            results.append(s)
+            results.append((s, u, name))
         if not results:
             return "No staff found.", {"staff": [], "count": 0}
         lines = [f"Staff List ({len(results)} found):"]
         st_data = []
-        for s in results:
-            name = f"{s.user.first_name} {s.user.last_name}" if s.user else "Unknown"
+        for s, u, name in results:
             st_data.append({"name": name, "department": s.department,
-                           "designation": s.designation, "email": s.user.email if s.user else ""})
+                           "designation": s.designation, "email": u.email if u else ""})
             lines.append(f"- {name} | {s.designation} | Dept: {s.department}")
         return "\n".join(lines), {"staff": st_data, "count": len(results)}
 
     elif action == "get_courses":
-        courses = db.query(Course).all()
+        courses = clean_docs(list(db["courses"].find()))
         if not courses:
             return "No courses found.", {"courses": [], "count": 0}
         lines = [f"Course Catalog ({len(courses)} courses):"]
         c_data = []
         for c in courses:
             c_data.append({"name": c.name, "duration_weeks": c.duration_weeks,
-                          "fees": c.fees, "is_active": c.is_active})
-            lines.append(f"- {c.name} | {c.duration_weeks} weeks | Fees: {c.fees} | {'Active' if c.is_active else 'Inactive'}")
+                          "fees": c.fees, "is_active": c.get("is_active", True)})
+            lines.append(f"- {c.name} | {c.duration_weeks} weeks | Fees: {c.fees} | {'Active' if c.get('is_active', True) else 'Inactive'}")
         return "\n".join(lines), {"courses": c_data, "count": len(courses)}
 
     elif action == "get_batches":
-        batches = db.query(Batch).filter(Batch.is_active == True).all()
+        batches = clean_docs(list(db["batches"].find({"is_active": True})))
         if not batches:
             return "No active batches.", {"batches": [], "count": 0}
+        staff_map = {str(s["id"]): s for s in clean_docs(list(db["staff"].find()))}
+        users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
         lines = [f"Active Batches ({len(batches)}):"]
         b_data = []
         for b in batches:
-            enrolled = db.query(func.count(batch_student.c.student_id)).filter(
-                batch_student.c.batch_id == b.id
-            ).scalar() or 0
-            trainer = "Unassigned"
-            if b.trainer and b.trainer.user:
-                trainer = f"{b.trainer.user.first_name} {b.trainer.user.last_name}"
+            enrolled = len(b.get("student_ids") or [])
+            st_rec = staff_map.get(str(b.get("staff_id"))) if b.get("staff_id") else None
+            u = users_map.get(str(st_rec.get("user_id"))) if st_rec else None
+            trainer = f"{u.first_name} {u.last_name}" if u else "Unassigned"
             b_data.append({"name": b.name, "trainer": trainer, "enrolled": enrolled,
-                          "max_students": b.max_students, "start_date": str(b.start_date),
+                          "max_students": b.get("max_students", 30), "start_date": str(b.start_date),
                           "end_date": str(b.end_date)})
-            lines.append(f"- {b.name} | Trainer: {trainer} | {enrolled}/{b.max_students} students | {b.start_date} to {b.end_date}")
+            lines.append(f"- {b.name} | Trainer: {trainer} | {enrolled}/{b.get('max_students', 30)} students | {b.start_date} to {b.end_date}")
         return "\n".join(lines), {"batches": b_data, "count": len(batches)}
 
     elif action == "get_dashboard":
@@ -560,36 +560,46 @@ def _execute_action(db: Session, action: str, params: dict, current_user_id: str
         name = params.get("name", "")
         if not name:
             return "Course name is required.", {"error": "missing name"}
-        new_course = Course(
-            name=name,
-            duration_weeks=params.get("duration_weeks", 12),
-            fees=params.get("fees", 0),
-            description=params.get("description", ""),
-            is_active=True,
-        )
-        db.add(new_course)
-        db.commit()
-        db.refresh(new_course)
+        fees_val = params.get("fees", 0)
+        cid = get_next_sequence(db, "courses")
+        new_course = {
+            "id": cid,
+            "name": name,
+            "duration_weeks": params.get("duration_weeks", 12),
+            "fees": fees_val,
+            "offer_fees": 0.0,
+            "final_fees": fees_val,
+            "description": params.get("description", ""),
+            "is_active": True,
+        }
+        db["courses"].insert_one(new_course)
         return (
-            f"Course '{name}' created successfully! ID: {new_course.id} | "
-            f"Duration: {new_course.duration_weeks} weeks | Fees: {new_course.fees}"
-        ), {"course_id": new_course.id, "name": name}
+            f"Course '{name}' created successfully! ID: {cid} | "
+            f"Duration: {new_course['duration_weeks']} weeks | Fees: {fees_val}"
+        ), {"course_id": cid, "name": name}
 
-    elif action == "create_task":
+    elif action in ("create_task", "assign_task"):
         staff_name = params.get("staff_name", "")
         title = params.get("title", "")
         if not title:
             return "Task title is required.", {"error": "missing title"}
+        all_staff = clean_docs(list(db["staff"].find()))
+        users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
         staff_obj = None
+        staff_full = "Unknown"
         if staff_name:
-            for s in db.query(Staff).all():
-                full_name = f"{s.user.first_name} {s.user.last_name}".lower() if s.user else ""
+            for s in all_staff:
+                u = users_map.get(str(s.get("user_id")))
+                full_name = f"{u.first_name} {u.last_name}".lower() if u else ""
                 if staff_name.lower() in full_name or full_name in staff_name.lower():
                     staff_obj = s
+                    staff_full = f"{u.first_name} {u.last_name}" if u else "Unknown"
                     break
         if not staff_obj:
-            all_staff = db.query(Staff).all()
-            staff_names = [f"{s.user.first_name} {s.user.last_name}" for s in all_staff if s.user]
+            staff_names = [
+                f"{users_map[str(s['user_id'])].first_name} {users_map[str(s['user_id'])].last_name}"
+                for s in all_staff if str(s.get("user_id")) in users_map
+            ]
             return (
                 f"Staff member '{staff_name}' not found. Available staff: {', '.join(staff_names) if staff_names else 'None'}"
             ), {"error": "staff not found", "available_staff": staff_names}
@@ -601,55 +611,24 @@ def _execute_action(db: Session, action: str, params: dict, current_user_id: str
             except ValueError:
                 pass
 
-        new_task = Task(
-            title=title,
-            description=params.get("description", ""),
-            assigned_to_id=staff_obj.id,
-            created_by_id=current_user_id,
-            due_date=due_date,
-            status="PENDING",
-            is_ai_generated="true",
-        )
-        db.add(new_task)
-        db.commit()
-        db.refresh(new_task)
-        staff_full = f"{staff_obj.user.first_name} {staff_obj.user.last_name}" if staff_obj.user else "Unknown"
-        return (
-            f"Task '{title}' created and assigned to {staff_full}! "
-            f"Due: {due_date or 'Not set'} | Status: PENDING"
-        ), {"task_id": str(new_task.id), "title": title, "assigned_to": staff_full}
-
-    elif action == "assign_task":
-        staff_name = params.get("staff_name", "")
-        title = params.get("title", "")
-        if not title:
-            return "Task title is required.", {"error": "missing title"}
-        staff_obj = None
-        if staff_name:
-            for s in db.query(Staff).all():
-                full_name = f"{s.user.first_name} {s.user.last_name}".lower() if s.user else ""
-                if staff_name.lower() in full_name or full_name in staff_name.lower():
-                    staff_obj = s
-                    break
-        if not staff_obj:
-            all_staff = db.query(Staff).all()
-            staff_names = [f"{s.user.first_name} {s.user.last_name}" for s in all_staff if s.user]
+        tid = new_id()
+        db["tasks"].insert_one(to_mongo({
+            "id": tid,
+            "title": title,
+            "description": params.get("description", ""),
+            "assigned_to_id": str(staff_obj["id"]),
+            "created_by_id": str(current_user_id),
+            "due_date": due_date,
+            "status": "PENDING",
+            "created_at": datetime.utcnow(),
+            "is_ai_generated": "true",
+        }))
+        if action == "create_task":
             return (
-                f"Staff member '{staff_name}' not found. Available: {', '.join(staff_names) if staff_names else 'None'}"
-            ), {"error": "staff not found"}
-        new_task = Task(
-            title=title,
-            description=params.get("description", ""),
-            assigned_to_id=staff_obj.id,
-            created_by_id=current_user_id,
-            status="PENDING",
-            is_ai_generated="true",
-        )
-        db.add(new_task)
-        db.commit()
-        db.refresh(new_task)
-        staff_full = f"{staff_obj.user.first_name} {staff_obj.user.last_name}" if staff_obj.user else "Unknown"
-        return f"Task '{title}' assigned to {staff_full}!", {"task_id": str(new_task.id), "assigned_to": staff_full}
+                f"Task '{title}' created and assigned to {staff_full}! "
+                f"Due: {due_date or 'Not set'} | Status: PENDING"
+            ), {"task_id": tid, "title": title, "assigned_to": staff_full}
+        return f"Task '{title}' assigned to {staff_full}!", {"task_id": tid, "assigned_to": staff_full}
 
     elif action == "get_ai_insights":
         ctx = _gather_system_context(db)
@@ -673,12 +652,14 @@ def _execute_action(db: Session, action: str, params: dict, current_user_id: str
         return "AI Insights:\n" + "\n".join(f"- {i}" for i in insights), {"insights": insights, "context": ctx}
 
     elif action == "get_fees":
-        total_collected = db.query(func.coalesce(func.sum(FeePayment.amount), 0.0)).scalar()
-        total_students = db.query(Student).count()
-        total_pending = db.query(func.coalesce(func.sum(Student.pending_fees), 0.0)).scalar()
-        recent = db.query(FeePayment).order_by(FeePayment.created_at.desc()).limit(5).all()
+        coll_agg = list(db["fee_payments"].aggregate([{"$group": {"_id": None, "total": {"$sum": "$amount"}}}]))
+        total_collected = float(coll_agg[0]["total"]) if coll_agg else 0.0
+        total_students = db["students"].count_documents({})
+        pend_agg = list(db["students"].aggregate([{"$group": {"_id": None, "total": {"$sum": {"$ifNull": ["$pending_fees", 0.0]}}}}]))
+        total_pending = float(pend_agg[0]["total"]) if pend_agg else 0.0
+        recent = clean_docs(list(db["fee_payments"].find().sort("created_at", -1).limit(5)))
         lines = [
-            f"Fee Collection Summary:",
+            "Fee Collection Summary:",
             f"Total Collected: ₹{total_collected:,.0f}",
             f"Total Pending: ₹{total_pending:,.0f}",
             f"Total Students: {total_students}",
@@ -686,41 +667,42 @@ def _execute_action(db: Session, action: str, params: dict, current_user_id: str
         if recent:
             lines.append("Recent Payments:")
             for p in recent:
-                st = db.query(Student).filter(Student.id == p.student_id).first()
+                st = clean_doc(db["students"].find_one({"id": str(p["student_id"])}))
                 sname = st.name if st else "Unknown"
-                lines.append(f"  - {p.receipt_no}: ₹{p.amount:,.0f} by {sname} on {p.payment_date}")
+                lines.append(f"  - {p.get('receipt_no')}: ₹{p['amount']:,.0f} by {sname} on {p['payment_date']}")
         return "\n".join(lines), {"total_collected": total_collected, "total_pending": total_pending, "total_students": total_students}
 
     elif action == "get_pending_fees":
-        students = db.query(Student).filter(Student.pending_fees > 0).all()
+        students = clean_docs(list(db["students"].find({"pending_fees": {"$gt": 0}})))
         if not students:
             return "No pending fees. All students are fully paid.", {"students": [], "count": 0}
         lines = [f"Students with Pending Fees ({len(students)}):"]
         s_data = []
         for s in students:
-            s_data.append({"name": s.name, "pending": s.pending_fees, "total": s.total_fees})
-            lines.append(f"- {s.name}: ₹{s.pending_fees:,.0f} pending of ₹{s.total_fees:,.0f}")
+            s_data.append({"name": s.name, "pending": s.pending_fees, "total": s.get("total_fees", 0)})
+            lines.append(f"- {s.name}: ₹{s.pending_fees:,.0f} pending of ₹{s.get('total_fees', 0):,.0f}")
         return "\n".join(lines), {"students": s_data, "count": len(students)}
 
     elif action == "get_staff_attendance":
         today = date.today()
-        records = db.query(StaffAttendance).filter(StaffAttendance.date == today).all()
-        all_staff = db.query(Staff).all()
-        present_names = []
-        absent_names = []
-        late_names = []
-        attended_ids = {r.staff_id for r in records}
+        records = clean_docs(list(db["staff_attendance"].find({"date": today.isoformat()})))
+        all_staff = clean_docs(list(db["staff"].find()))
+        users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
+        staff_map = {str(s["id"]): s for s in all_staff}
+        present_names, absent_names, late_names = [], [], []
+        attended_ids = {str(r["staff_id"]) for r in records}
         for r in records:
-            st = db.query(Staff).filter(Staff.id == r.staff_id).first()
-            name = f"{st.user.first_name} {st.user.last_name}" if st and st.user else "Unknown"
+            st = staff_map.get(str(r["staff_id"]))
+            u = users_map.get(str(st.get("user_id"))) if st else None
+            name = f"{u.first_name} {u.last_name}" if u else "Unknown"
             if r.status == "Late":
                 late_names.append(name)
             else:
                 present_names.append(name)
         for s in all_staff:
-            if s.id not in attended_ids:
-                name = f"{s.user.first_name} {s.user.last_name}" if s.user else "Unknown"
-                absent_names.append(name)
+            if str(s["id"]) not in attended_ids:
+                u = users_map.get(str(s.get("user_id")))
+                absent_names.append(f"{u.first_name} {u.last_name}" if u else "Unknown")
         lines = [
             f"Staff Attendance for {today.strftime('%d %b %Y')}:",
             f"Present: {len(present_names)} | Late: {len(late_names)} | Absent: {len(absent_names)}",
@@ -734,13 +716,13 @@ def _execute_action(db: Session, action: str, params: dict, current_user_id: str
         return "\n".join(lines), {"present": present_names, "late": late_names, "absent": absent_names}
 
     elif action == "get_leaves":
-        pending = db.query(StudentLeave).filter(StudentLeave.status == "Pending").all()
+        pending = clean_docs(list(db["student_leaves"].find({"status": "Pending"})))
         if not pending:
             return "No pending leave requests.", {"leaves": [], "count": 0}
         lines = [f"Pending Leave Requests ({len(pending)}):"]
         l_data = []
         for l in pending:
-            st = db.query(Student).filter(Student.id == l.student_id).first()
+            st = clean_doc(db["students"].find_one({"id": str(l["student_id"])}))
             sname = st.name if st else "Unknown"
             l_data.append({"student": sname, "start": str(l.start_date), "end": str(l.end_date), "reason": l.reason})
             lines.append(f"- {sname}: {l.start_date} to {l.end_date} ({l.reason})")
@@ -751,11 +733,17 @@ def _execute_action(db: Session, action: str, params: dict, current_user_id: str
         reports = get_all_reports(db)
         if not reports:
             return "No daily topic reports found yet. Staff can submit daily reports from the Batches page.", {"reports": [], "count": 0}
+        batches_map = {str(b["id"]): b for b in clean_docs(list(db["batches"].find()))}
+        staff_map = {str(s["id"]): s for s in clean_docs(list(db["staff"].find()))}
+        users_map = {str(u["id"]): u for u in clean_docs(list(db["users"].find()))}
         lines = [f"Daily Topic Reports ({len(reports)} total):"]
         r_data = []
         for r in reports:
-            batch_name = r.batch.name if r.batch else "Unknown"
-            staff_name = f"{r.staff.user.first_name} {r.staff.user.last_name}" if r.staff and r.staff.user else "Unknown"
+            b = batches_map.get(str(r.batch_id))
+            s = staff_map.get(str(r.staff_id))
+            u = users_map.get(str(s.get("user_id"))) if s else None
+            batch_name = b.name if b else "Unknown"
+            staff_name = f"{u.first_name} {u.last_name}" if u else "Unknown"
             r_data.append({
                 "batch": batch_name,
                 "staff": staff_name,
@@ -800,7 +788,7 @@ def _match_action(message: str) -> tuple[str, dict]:
     return best_action, params
 
 
-def process_ai_message(db: Session, message: str, current_user_id: str) -> dict:
+def process_ai_message(db: Database, message: str, current_user_id: str) -> dict:
     """Full AI agent pipeline: gather context -> match action -> execute -> respond."""
 
     action, params = _match_action(message)
@@ -816,6 +804,17 @@ def process_ai_message(db: Session, message: str, current_user_id: str) -> dict:
         }
 
     if not settings.GEMINI_API_KEY:
+        ctx = _gather_system_context(db)
+        return {
+            "reply": _fallback_response(message, ctx),
+            "action_taken": None,
+            "action_data": None,
+            "suggestions": ["Show pending tasks", "Check attendance", "View institute stats"],
+        }
+
+    try:
+        import google.generativeai as genai
+    except Exception:
         ctx = _gather_system_context(db)
         return {
             "reply": _fallback_response(message, ctx),

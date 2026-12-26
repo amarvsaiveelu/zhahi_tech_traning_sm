@@ -1,8 +1,8 @@
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from sqlalchemy.orm import Session
+from pymongo.database import Database
 
-from app.db.database import get_db
+from app.db.database import get_db, new_id, to_mongo
 from app.modules.students import schemas, services
 from app.modules.auth.models import User
 from app.api.dependencies import get_current_user, require_permissions
@@ -15,7 +15,7 @@ def read_students(
     skip: int = 0,
     limit: int = 1000,
     search: Optional[str] = None,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> Any:
     return services.get_students(db, search=search, skip=skip, limit=limit)
@@ -27,7 +27,7 @@ def read_students_by_status(
     status: str,
     skip: int = 0,
     limit: int = 1000,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> Any:
     valid_statuses = ["Current", "Cancelled", "Backlog", "Completed"]
@@ -39,7 +39,7 @@ def read_students_by_status(
 @router.post("/", response_model=schemas.StudentResponse)
 def create_student(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     student_in: schemas.StudentCreate,
     current_user: User = Depends(require_permissions(["students.create"]))
 ) -> Any:
@@ -51,7 +51,7 @@ def create_student(
 @router.get("/{id}", response_model=schemas.StudentResponse)
 def read_student(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     current_user: User = Depends(get_current_user)
 ) -> Any:
@@ -65,7 +65,7 @@ def read_student(
 @router.put("/{id}", response_model=schemas.StudentResponse)
 def update_student(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     student_in: schemas.StudentUpdate,
     current_user: User = Depends(get_current_user)
@@ -80,7 +80,7 @@ def update_student(
 @router.delete("/{id}")
 def delete_student(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     current_user: User = Depends(require_permissions(["*"]))
 ) -> Any:
@@ -93,34 +93,32 @@ def delete_student(
 
 @router.get("/count/total")
 def count_students(
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> Any:
     """Return total number of students."""
-    from app.modules.students.models import Student
-    total = db.query(Student).count()
+    total = db["students"].count_documents({})
     return {"total": total}
 
 
 @router.get("/{id}/attendance-summary")
 def get_student_attendance_summary(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     id: str,
     current_user: User = Depends(get_current_user)
 ) -> Any:
     """Return attendance summary for a student."""
-    from app.modules.attendance.models import Attendance
     import uuid as _uuid
     try:
-        sid = _uuid.UUID(id)
+        sid = str(_uuid.UUID(id))
     except ValueError:
         raise HTTPException(status_code=422, detail="Invalid student ID")
 
-    total = db.query(Attendance).filter(Attendance.student_id == sid).count()
-    present = db.query(Attendance).filter(Attendance.student_id == sid, Attendance.status == "PRESENT").count()
-    absent = db.query(Attendance).filter(Attendance.student_id == sid, Attendance.status == "ABSENT").count()
-    late = db.query(Attendance).filter(Attendance.student_id == sid, Attendance.status == "LATE").count()
+    total = db["attendance"].count_documents({"student_id": sid})
+    present = db["attendance"].count_documents({"student_id": sid, "status": "PRESENT"})
+    absent = db["attendance"].count_documents({"student_id": sid, "status": "ABSENT"})
+    late = db["attendance"].count_documents({"student_id": sid, "status": "LATE"})
     percentage = round((present / total * 100) if total > 0 else 0, 1)
 
     return {
@@ -211,7 +209,7 @@ def _parse_date_val(val):
 @router.post("/bulk-upload")
 def bulk_upload_students(
     *,
-    db: Session = Depends(get_db),
+    db: Database = Depends(get_db),
     file: UploadFile = File(...),
     current_user: User = Depends(require_permissions(["*"]))
 ):
@@ -332,63 +330,72 @@ def bulk_upload_students(
             else:
                 proj_count = 0
 
-            existing_student = db.query(Student).filter(Student.email == email_val).first()
+            existing_student = db["students"].find_one({"email": email_val})
             if existing_student:
-                existing_student.name = name_val
-                existing_student.date_of_birth = dob
-                existing_student.mobile_no = mobile
-                existing_student.course_name = course
-                existing_student.joining_date = join_date
-                existing_student.batch = batch
-                existing_student.time = time_val
-                existing_student.mode = mode
-                existing_student.qualification = qualification
-                existing_student.duration = duration
-                existing_student.institute_name = institute
-                existing_student.year_of_completion = yr_of_comp
-                existing_student.actual_start_month = actual_start_month
-                existing_student.actual_end_month = actual_end_month
-                existing_student.github_url = github_url
-                existing_student.linkedin_url = linkedin_url
-                existing_student.project_count = proj_count
-                existing_student.status = status
-                existing_student.english = english
-                db.commit()
+                db["students"].update_one(
+                    {"id": existing_student["id"]},
+                    {"$set": to_mongo({
+                        "name": name_val,
+                        "date_of_birth": dob,
+                        "mobile_no": mobile,
+                        "course_name": course,
+                        "joining_date": join_date,
+                        "batch": batch,
+                        "time": time_val,
+                        "mode": mode,
+                        "qualification": qualification,
+                        "duration": duration,
+                        "institute_name": institute,
+                        "year_of_completion": yr_of_comp,
+                        "actual_start_month": actual_start_month,
+                        "actual_end_month": actual_end_month,
+                        "github_url": github_url,
+                        "linkedin_url": linkedin_url,
+                        "project_count": proj_count,
+                        "status": status,
+                        "english": english,
+                    })},
+                )
                 updated += 1
                 continue
 
-            existing_user = db.query(User).filter(User.email == email_val).first()
+            existing_user = db["users"].find_one({"email": email_val})
             if existing_user:
-                new_st = Student(
-                    user_id=existing_user.id,
-                    name=name_val,
-                    date_of_birth=dob,
-                    mobile_no=mobile,
-                    email=email_val,
-                    institute_name=institute,
-                    qualification=qualification,
-                    year_of_completion=yr_of_comp,
-                    address=str(student_data.get("address", "") or ""),
-                    joining_date=join_date,
-                    batch=batch,
-                    mode=mode,
-                    course_name=course,
-                    time=time_val,
-                    duration=duration,
-                    actual_start_month=actual_start_month,
-                    actual_end_month=actual_end_month,
-                    github_url=github_url,
-                    linkedin_url=linkedin_url,
-                    project_count=proj_count,
-                    english=english,
-                    status=status,
-                    payment_type=str(student_data.get("payment_type", "monthly") or "monthly"),
-                    total_fees=float(student_data.get("total_fees", 0) or 0),
-                    paid_fees=float(student_data.get("paid_fees", 0) or 0),
-                    proof=extras if extras else None,
-                )
-                db.add(new_st)
-                db.commit()
+                total_f = float(student_data.get("total_fees", 0) or 0)
+                paid_f = float(student_data.get("paid_fees", 0) or 0)
+                new_st = to_mongo({
+                    "id": new_id(),
+                    "user_id": existing_user["id"],
+                    "name": name_val,
+                    "date_of_birth": dob,
+                    "mobile_no": mobile,
+                    "email": email_val,
+                    "institute_name": institute,
+                    "qualification": qualification,
+                    "year_of_completion": yr_of_comp,
+                    "address": str(student_data.get("address", "") or ""),
+                    "joining_date": join_date,
+                    "batch": batch,
+                    "mode": mode,
+                    "course_name": course,
+                    "time": time_val,
+                    "duration": duration,
+                    "actual_start_month": actual_start_month,
+                    "actual_end_month": actual_end_month,
+                    "github_url": github_url,
+                    "linkedin_url": linkedin_url,
+                    "project_count": proj_count,
+                    "english": english,
+                    "status": status,
+                    "payment_type": str(student_data.get("payment_type", "monthly") or "monthly"),
+                    "total_fees": total_f,
+                    "paid_fees": paid_f,
+                    "pending_fees": max(total_f - paid_f, 0.0),
+                    "proof": extras if extras else {},
+                    "is_certificate_approved": False,
+                    "resource_access_status": "LOCKED",
+                })
+                db["students"].insert_one(new_st)
                 created += 1
                 continue
 
@@ -422,10 +429,8 @@ def bulk_upload_students(
             services.create_student(db, student_in=student_in)
             created += 1
         except HTTPException as he:
-            db.rollback()
             errors.append(f"Row {row_idx}: {he.detail}")
         except Exception as e:
-            db.rollback()
             errors.append(f"Row {row_idx}: {str(e)}")
 
     if created > 0 or updated > 0:
