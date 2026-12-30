@@ -45,7 +45,13 @@ const Login = () => {
                 navigate('/dashboard');
             }
         } catch (err) {
-            setError(err.response?.data?.detail || 'Failed to login. Please verify your credentials.');
+            const detail = err.response?.data?.detail;
+            const message = typeof detail === 'string'
+                ? detail
+                : Array.isArray(detail)
+                ? detail.map((d) => d?.msg).filter(Boolean).join(', ')
+                : 'Failed to login. Please verify your credentials.';
+            setError(message || 'Failed to login. Please verify your credentials.');
         } finally {
             setLoading(false);
         }

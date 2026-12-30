@@ -104,10 +104,17 @@ def parse_time(value: Any) -> time | None:
     return None
 
 
-client: MongoClient = MongoClient(
-    settings.MONGODB_URI,
-    serverSelectionTimeoutMS=10000,
-)
+_client_kwargs: dict[str, Any] = {
+    "serverSelectionTimeoutMS": 10000,
+}
+if settings.MONGODB_URI.startswith("mongodb+srv://") or "tls=true" in settings.MONGODB_URI.lower():
+    try:
+        import certifi
+        _client_kwargs["tlsCAFile"] = certifi.where()
+    except ImportError:
+        pass
+
+client: MongoClient = MongoClient(settings.MONGODB_URI, **_client_kwargs)
 db: Database = client[settings.MONGODB_DB_NAME]
 
 

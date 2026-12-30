@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
+import { motion, AnimatePresence, MotionConfig, useScroll, useSpring } from 'motion/react';
 import Reveal from '../components/Reveal';
+import { AmbientDustCanvas, CursorSpotlightGlow, ParallaxTiltCard } from '../components/InstitutionalHeroMotion';
 import { FormField, Input, Select, Textarea, FormButton, FormModal } from '../components/FormUI';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
@@ -41,8 +43,19 @@ import {
     User,
     Copy,
     Check,
-    Upload
+    Upload,
+    Menu
 } from 'lucide-react';
+
+const NAV_ITEMS = [
+    { label: 'Programs', href: '#programs', icon: BookOpen },
+    { label: 'Internships', href: '#internships', icon: Laptop },
+    { label: 'Placements', href: '#placements', icon: Briefcase },
+    { label: 'Campus Life', href: '#campus', icon: Building2 },
+    { label: 'Contact', href: '#contact', icon: Phone }
+];
+
+const HERO_EASE = [0.16, 1, 0.3, 1];
 
 const COURSES = [
     {
@@ -190,13 +203,56 @@ const PARTNER_LOGOS = [
 
 const LandingPage = () => {
     const { user } = useAuth();
+    const heroRef = useRef(null);
+    const { scrollYProgress } = useScroll();
+    const scaleX = useSpring(scrollYProgress, { stiffness: 220, damping: 32, restDelta: 0.001 });
     const [selectedCategory, setSelectedCategory] = useState('ALL');
     const [modalOpen, setModalOpen] = useState(false);
+    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    const [isScrolled, setIsScrolled] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [formError, setFormError] = useState('');
     const [submissionSuccess, setSubmissionSuccess] = useState(false);
     const [submittedData, setSubmittedData] = useState(null);
     const [copiedRef, setCopiedRef] = useState(false);
+
+    useEffect(() => {
+        const onScroll = () => setIsScrolled(window.scrollY > 16);
+        onScroll();
+        window.addEventListener('scroll', onScroll, { passive: true });
+        return () => window.removeEventListener('scroll', onScroll);
+    }, []);
+
+    useEffect(() => {
+        if (!mobileMenuOpen) return;
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape') setMobileMenuOpen(false);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.body.style.overflow = prevOverflow;
+            window.removeEventListener('keydown', onKeyDown);
+        };
+    }, [mobileMenuOpen]);
+
+    const getPortalConfig = () => {
+        if (!user) return null;
+        const roleName = user.role?.name;
+        if (roleName === 'Student') {
+            return { to: '/student/dashboard', label: 'Student Portal', icon: GraduationCap, variant: 'navy' };
+        }
+        if (roleName === 'Intern') {
+            return { to: '/intern/dashboard', label: 'Intern Portal', icon: Laptop, variant: 'emerald' };
+        }
+        if (roleName === 'HR') {
+            return { to: '/hr/placements', label: 'HR Portal', icon: Briefcase, variant: 'navy' };
+        }
+        return { to: '/dashboard', label: 'Admin Console', icon: Building2, variant: 'slate' };
+    };
+
+    const portalConfig = getPortalConfig();
 
     const handleCopyRef = (text) => {
         if (!text) return;
@@ -395,13 +451,62 @@ const LandingPage = () => {
 
 
     return (
-        <div className="min-h-screen bg-[#F8FAFC] text-slate-800 font-sans selection:bg-blue-600 selection:text-white">
-            {/* Top Navigation Bar */}
-            <header className="sticky top-0 z-40 bg-[#071426]/95 backdrop-blur-md border-b border-slate-800/90 transition-all">
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
-                    {/* Brand Logo & Name */}
-                    <Link to="/" className="flex items-center gap-3 no-underline group">
-                        <div className="bg-white px-2.5 py-1.5 rounded-xl shadow-md border border-slate-700/60 flex items-center justify-center transition group-hover:shadow-amber-500/20">
+        <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#F8FAFC] text-slate-800 font-sans selection:bg-[#0B1F3A] selection:text-amber-200">
+            {/* Institutional Top Utility Bar */}
+            <div className="bg-[#050E1D] border-b border-slate-800/80 text-slate-300 text-[11px]">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-9 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-4 min-w-0">
+                        <span className="hidden sm:inline-flex items-center gap-1.5 text-slate-300 truncate">
+                            <MapPin className="w-3 h-3 text-amber-400 shrink-0" />
+                            <span>Bungalowmedu, Theni, Tamil Nadu</span>
+                        </span>
+                        <span className="hidden sm:inline text-slate-700">|</span>
+                        <a
+                            href="tel:+918122811818"
+                            className="inline-flex items-center gap-1.5 text-slate-200 hover:text-amber-300 transition-colors no-underline font-medium"
+                        >
+                            <Phone className="w-3 h-3 text-amber-400 shrink-0" />
+                            <span>Admissions: +91 81228 11818</span>
+                        </a>
+                    </div>
+                    <div className="flex items-center gap-4 shrink-0">
+                        <span className="hidden md:inline-flex items-center gap-1.5 text-emerald-300 font-medium">
+                            <motion.span
+                                animate={{ opacity: [1, 0.35, 1] }}
+                                transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+                                className="w-1.5 h-1.5 rounded-full bg-emerald-400"
+                            />
+                            <span>2026 Cohort Admissions Open</span>
+                        </span>
+                        <a
+                            href="#contact"
+                            className="hidden sm:inline text-slate-300 hover:text-white transition-colors no-underline"
+                        >
+                            Campus Visit
+                        </a>
+                        <Link
+                            to="/login"
+                            className="text-amber-300 hover:text-amber-200 font-semibold transition-colors no-underline"
+                        >
+                            {user ? 'Switch Portal' : 'Student & Staff Portal'}
+                        </Link>
+                    </div>
+                </div>
+            </div>
+
+            {/* Main Institutional Navigation Header */}
+            <header
+                className={`sticky top-0 z-40 transition-all duration-200 border-b ${
+                    isScrolled
+                        ? 'bg-[#08162B]/98 backdrop-blur-md border-slate-800 shadow-[0_8px_30px_rgba(5,14,29,0.35)]'
+                        : 'bg-[#08162B] border-slate-800/90'
+                }`}
+            >
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-4">
+                    {/* Brand Lockup */}
+                    <Link to="/" className="flex items-center gap-3.5 no-underline group shrink-0">
+                        <div className="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/80 shadow-xs flex items-center justify-center">
                             <img
                                 src="/zhahi-logo.png"
                                 onError={(e) => { e.currentTarget.src = 'https://zhahi.in/wp-content/uploads/2024/03/ZHAHI-final-LOGO-1.png'; }}
@@ -409,222 +514,465 @@ const LandingPage = () => {
                                 className="h-7 sm:h-8 w-auto object-contain"
                             />
                         </div>
-                        <div className="hidden sm:block">
-                            <span className="text-white font-extrabold text-base tracking-wide leading-none block group-hover:text-amber-300 transition">
+                        <div className="hidden sm:block border-l border-slate-700/80 pl-3.5">
+                            <span
+                                className="text-white font-bold text-[15px] tracking-tight leading-none block group-hover:text-amber-200 transition-colors"
+                                style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', sans-serif" }}
+                            >
                                 Zhahi Tech Training
                             </span>
-                            <span className="text-amber-400 text-[11px] font-semibold tracking-wider uppercase mt-0.5 block">
-                                Zhahi Info Tech &bull; Theni
+                            <span className="text-slate-400 text-[11px] font-medium tracking-wide mt-1 block">
+                                School of Software &amp; Career Engineering
                             </span>
                         </div>
                     </Link>
 
-                    {/* Nav Links */}
-                    <nav className="hidden md:flex items-center gap-7 text-xs font-semibold text-slate-300">
-                        <a href="#programs" className="hover:text-amber-300 transition">Programs</a>
-                        <a href="#internships" className="hover:text-amber-300 transition">Internships</a>
-                        <a href="#placements" className="hover:text-amber-300 transition">Placements</a>
-                        <a href="#campus" className="hover:text-amber-300 transition">Campus Life</a>
-                        <a href="#contact" className="hover:text-amber-300 transition">Contact</a>
+                    {/* Desktop Navigation Links */}
+                    <nav aria-label="Primary navigation" className="hidden lg:flex items-center gap-1">
+                        {NAV_ITEMS.map((item) => (
+                            <a
+                                key={item.href}
+                                href={item.href}
+                                className="relative px-3.5 py-2 text-[13px] font-medium text-slate-200 hover:text-white transition-colors rounded-md hover:bg-white/5 no-underline group"
+                            >
+                                <span>{item.label}</span>
+                                <span className="absolute inset-x-3.5 bottom-1 h-[2px] bg-amber-400 scale-x-0 group-hover:scale-x-100 transition-transform origin-left duration-200" />
+                            </a>
+                        ))}
                     </nav>
 
-                    {/* Portal Switcher & CTA */}
+                    {/* Desktop Actions & Mobile Menu Toggle */}
                     <div className="flex items-center gap-2.5">
-                        {user && user.role?.name === 'Student' && (
+                        {portalConfig && (
                             <Link
-                                to="/student/dashboard"
-                                className="px-3 py-2 rounded-xl bg-[#163661] hover:bg-[#1E477E] text-white text-xs font-bold border border-[#2A548E] transition flex items-center gap-1.5 no-underline"
+                                to={portalConfig.to}
+                                className={`hidden sm:inline-flex px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors items-center gap-1.5 no-underline ${
+                                    portalConfig.variant === 'emerald'
+                                        ? 'bg-emerald-700/90 hover:bg-emerald-600 text-white border-emerald-500/40'
+                                        : portalConfig.variant === 'navy'
+                                        ? 'bg-[#163661] hover:bg-[#1E477E] text-white border-[#2A548E]'
+                                        : 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
+                                }`}
                             >
-                                <GraduationCap className="w-3.5 h-3.5 text-amber-300" />
-                                <span>Student Portal</span>
+                                <portalConfig.icon className="w-3.5 h-3.5 text-amber-300" />
+                                <span>{portalConfig.label}</span>
                             </Link>
                         )}
 
-                        {user && user.role?.name === 'Intern' && (
-                            <Link
-                                to="/intern/dashboard"
-                                className="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold border border-emerald-500/40 transition flex items-center gap-1.5 no-underline"
-                            >
-                                <Laptop className="w-3.5 h-3.5" />
-                                <span>Intern Portal</span>
-                            </Link>
-                        )}
-
-                        {user && user.role?.name === 'HR' && (
-                            <Link
-                                to="/hr/placements"
-                                className="px-3 py-2 rounded-xl bg-[#163661] hover:bg-[#1E477E] text-white text-xs font-bold border border-[#2A548E] transition flex items-center gap-1.5 no-underline"
-                            >
-                                <Briefcase className="w-3.5 h-3.5 text-amber-300" />
-                                <span>HR Portal</span>
-                            </Link>
-                        )}
-
-                        {user && !['Student', 'Intern', 'HR'].includes(user.role?.name) && (
-                            <Link
-                                to="/dashboard"
-                                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold border border-slate-700 transition flex items-center gap-1.5 no-underline"
-                            >
-                                <Building2 className="w-3.5 h-3.5 text-amber-300" />
-                                <span>Console</span>
-                            </Link>
-                        )}
-
-                        {/* Portal Login Button */}
                         <Link
                             to="/login"
-                            title={user ? `Signed in as ${user.name || user.email || 'User'}` : "Sign In to Campus Portal"}
+                            title={user ? `Signed in as ${user.name || user.email || 'User'}` : 'Sign In to Campus Portal'}
                             aria-label="Portal Login"
-                            className="px-3 py-2 rounded-xl text-slate-200 bg-slate-800/90 hover:bg-slate-700 hover:text-white border border-slate-700 transition-all text-xs font-semibold flex items-center gap-1.5 no-underline"
+                            className="hidden md:inline-flex px-3.5 py-2 rounded-lg text-slate-200 bg-slate-800/80 hover:bg-slate-700/90 hover:text-white border border-slate-700 transition-colors text-xs font-semibold items-center gap-1.5 no-underline"
                         >
                             <LogIn className="w-3.5 h-3.5 text-amber-300" />
-                            <span className="hidden sm:inline">Portal Login</span>
+                            <span>Portal Login</span>
                         </Link>
 
-                        <button
+                        <motion.button
+                            whileHover={{ y: -1 }}
+                            whileTap={{ scale: 0.98 }}
                             onClick={() => handleOpenEnquiry()}
-                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071426] text-xs font-extrabold shadow-md shadow-amber-500/20 transition flex items-center gap-1.5 cursor-pointer"
+                            className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#071426] text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
                         >
                             <GraduationCap className="w-3.5 h-3.5" />
                             <span>Enquire Now</span>
+                        </motion.button>
+
+                        {/* Responsive Sidebar Toggle Button */}
+                        <button
+                            type="button"
+                            onClick={() => setMobileMenuOpen(true)}
+                            aria-label="Open navigation menu"
+                            aria-expanded={mobileMenuOpen}
+                            aria-controls="mobile-navigation-drawer"
+                            className="lg:hidden p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 transition-colors cursor-pointer"
+                        >
+                            <Menu className="w-5 h-5" />
                         </button>
                     </div>
                 </div>
+
+                {/* Motion Scroll Progress Hairline */}
+                <motion.div
+                    aria-hidden="true"
+                    className="h-[2px] bg-gradient-to-r from-amber-500 via-amber-300 to-sky-400 origin-left"
+                    style={{ scaleX }}
+                />
             </header>
 
-            {/* HERO SECTION: Official Institute & Career Academy */}
+            {/* Responsive Mobile & Tablet Sidebar Drawer (Animated with Motion) */}
+            <AnimatePresence>
+                {mobileMenuOpen && (
+                    <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Mobile navigation">
+                        {/* Backdrop */}
+                        <motion.div
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            transition={{ duration: 0.22 }}
+                            className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs"
+                            onClick={() => setMobileMenuOpen(false)}
+                        />
+
+                        {/* Slide-Over Sidebar Panel */}
+                        <motion.aside
+                            id="mobile-navigation-drawer"
+                            initial={{ x: '100%' }}
+                            animate={{ x: 0 }}
+                            exit={{ x: '100%' }}
+                            transition={{ type: 'spring', stiffness: 320, damping: 32 }}
+                            className="fixed inset-y-0 right-0 w-[86vw] max-w-[340px] bg-[#08162B] border-l border-slate-800 shadow-2xl flex flex-col justify-between overflow-y-auto"
+                        >
+                            <div>
+                                {/* Drawer Header */}
+                                <div className="px-5 h-[72px] border-b border-slate-800 flex items-center justify-between">
+                                    <div className="flex items-center gap-2.5">
+                                        <div className="bg-white px-2 py-1 rounded-md">
+                                            <img
+                                                src="/zhahi-logo.png"
+                                                onError={(e) => { e.currentTarget.src = 'https://zhahi.in/wp-content/uploads/2024/03/ZHAHI-final-LOGO-1.png'; }}
+                                                alt="Zhahi Tech Training"
+                                                className="h-6 w-auto object-contain"
+                                            />
+                                        </div>
+                                        <div>
+                                            <span className="text-white font-bold text-sm block leading-tight">Zhahi Tech Training</span>
+                                            <span className="text-[10px] text-amber-400 font-medium uppercase tracking-wider">Theni Campus</span>
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setMobileMenuOpen(false)}
+                                        aria-label="Close navigation menu"
+                                        className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                                    >
+                                        <X className="w-5 h-5" />
+                                    </button>
+                                </div>
+
+                                {/* Primary Section Links */}
+                                <div className="px-4 py-5 space-y-1">
+                                    <p className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
+                                        Academic Navigation
+                                    </p>
+                                    {NAV_ITEMS.map((item, idx) => (
+                                        <motion.a
+                                            key={item.href}
+                                            href={item.href}
+                                            initial={{ opacity: 0, x: 18 }}
+                                            animate={{ opacity: 1, x: 0 }}
+                                            transition={{ delay: 0.05 + idx * 0.04, duration: 0.25, ease: HERO_EASE }}
+                                            onClick={() => setMobileMenuOpen(false)}
+                                            className="flex items-center justify-between px-3 py-3 rounded-lg text-sm font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors no-underline"
+                                        >
+                                            <span className="flex items-center gap-3">
+                                                <item.icon className="w-4 h-4 text-amber-400" />
+                                                <span>{item.label}</span>
+                                            </span>
+                                            <ChevronRight className="w-4 h-4 text-slate-500" />
+                                        </motion.a>
+                                    ))}
+                                </div>
+
+                                {/* Portals Section */}
+                                <div className="px-4 py-4 border-t border-slate-800/80 space-y-2">
+                                    <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
+                                        Campus Portals
+                                    </p>
+                                    {portalConfig && (
+                                        <Link
+                                            to={portalConfig.to}
+                                            onClick={() => setMobileMenuOpen(false)}
+                                            className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#163661] text-white text-xs font-semibold border border-[#2A548E] no-underline"
+                                        >
+                                            <span className="flex items-center gap-2.5">
+                                                <portalConfig.icon className="w-4 h-4 text-amber-300" />
+                                                <span>{portalConfig.label}</span>
+                                            </span>
+                                            <ArrowRight className="w-3.5 h-3.5 text-amber-300" />
+                                        </Link>
+                                    )}
+                                    <Link
+                                        to="/login"
+                                        onClick={() => setMobileMenuOpen(false)}
+                                        className="flex items-center justify-between px-3 py-2.5 rounded-lg bg-slate-800/90 hover:bg-slate-800 text-slate-200 text-xs font-semibold border border-slate-700 no-underline"
+                                    >
+                                        <span className="flex items-center gap-2.5">
+                                            <LogIn className="w-4 h-4 text-amber-300" />
+                                            <span>{user ? 'Switch Account / Portal Login' : 'Portal Login'}</span>
+                                        </span>
+                                        <ChevronRight className="w-4 h-4 text-slate-500" />
+                                    </Link>
+                                </div>
+                            </div>
+
+                            {/* Sidebar Footer: Admissions Desk & CTA */}
+                            <div className="p-4 border-t border-slate-800 bg-[#050E1D] space-y-3">
+                                <div className="space-y-1.5 text-xs text-slate-300">
+                                    <a
+                                        href="tel:+918122811818"
+                                        className="flex items-center gap-2 text-slate-200 hover:text-amber-300 no-underline font-medium"
+                                    >
+                                        <Phone className="w-3.5 h-3.5 text-amber-400" />
+                                        <span>+91 81228 11818</span>
+                                    </a>
+                                    <p className="flex items-center gap-2 text-slate-400">
+                                        <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                        <span>Bungalowmedu, Theni, Tamil Nadu</span>
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setMobileMenuOpen(false);
+                                        handleOpenEnquiry();
+                                    }}
+                                    className="w-full py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#071426] text-xs font-bold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                                >
+                                    <GraduationCap className="w-4 h-4" />
+                                    <span>Book Free Counseling</span>
+                                </button>
+                            </div>
+                        </motion.aside>
+                    </div>
+                )}
+            </AnimatePresence>
+
+            {/* HERO SECTION: Institutional Editorial Architecture + Cursor Motion & Flying Dust */}
             <section
-                className="relative overflow-hidden text-white pt-14 pb-24 lg:pt-20 lg:pb-28 border-b border-slate-800 bg-cover bg-center bg-no-repeat"
+                ref={heroRef}
+                className="relative overflow-hidden text-white pt-12 pb-16 sm:pt-16 sm:pb-20 lg:pt-20 lg:pb-24 border-b border-slate-800 bg-[#071426] bg-cover bg-center bg-no-repeat"
                 style={{ backgroundImage: "url('/hero-bg.jpg')" }}
             >
-                {/* Directional Navy Readability Overlay (keeps left text crisp while showing globe/tech graphic on right) */}
+                {/* Architectural Navy Overlay */}
                 <div
                     className="absolute inset-0 pointer-events-none"
                     style={{
                         background:
-                            'linear-gradient(95deg, rgba(7, 20, 38, 0.90) 0%, rgba(11, 31, 58, 0.76) 52%, rgba(11, 31, 58, 0.30) 100%)',
+                            'linear-gradient(100deg, rgba(6, 17, 34, 0.95) 0%, rgba(8, 22, 43, 0.88) 55%, rgba(8, 22, 43, 0.76) 100%)',
+                    }}
+                />
+                {/* Subtle Structural Grid Accent */}
+                <div
+                    className="absolute inset-0 pointer-events-none opacity-[0.06]"
+                    style={{
+                        backgroundImage:
+                            'linear-gradient(to right, #94a3b8 1px, transparent 1px), linear-gradient(to bottom, #94a3b8 1px, transparent 1px)',
+                        backgroundSize: '64px 64px',
                     }}
                 />
 
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-                        <div className="lg:col-span-7 space-y-6 text-center lg:text-left">
-                            <Reveal direction="down" delay={50} className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-300 text-xs font-bold tracking-wide">
-                                <Award className="w-3.5 h-3.5 text-amber-400" />
-                                <span>Premier Technology Training Institute in Theni &bull; Placement Support</span>
-                            </Reveal>
+                {/* Motion Cursor-Tracking Spotlight Glow */}
+                <CursorSpotlightGlow containerRef={heroRef} />
 
-                            <Reveal direction="up" delay={150} as="h1" className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.1] text-white">
+                {/* Interactive Flying Dust & Cursor-Reactive Particle Layer */}
+                <AmbientDustCanvas containerRef={heroRef} particleCount={60} />
+
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+                        {/* Left Column: Editorial Headline & Institutional Value */}
+                        <div className="lg:col-span-7 space-y-6 text-left">
+                            <motion.div
+                                initial={{ opacity: 0, y: -12 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={{ duration: 0.55, ease: HERO_EASE }}
+                            >
+                                <div className="inline-flex items-center gap-3 border-l-2 border-amber-400 pl-3.5 py-0.5">
+                                    <span className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.16em] text-amber-300">
+                                        Premier Technology Training Institute &bull; Theni
+                                    </span>
+                                </div>
+                            </motion.div>
+
+                            <motion.h1
+                                initial={{ opacity: 0, y: 18 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={{ duration: 0.65, delay: 0.08, ease: HERO_EASE }}
+                                className="text-3xl sm:text-4xl lg:text-[52px] font-extrabold tracking-[-0.02em] leading-[1.12] text-white"
+                                style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', sans-serif" }}
+                            >
                                 Boost Up Your Career Through{' '}
-                                <span className="bg-gradient-to-r from-amber-300 via-amber-200 to-sky-300 bg-clip-text text-transparent">
+                                <span className="text-amber-300">
                                     Enlightening Tech Education
                                 </span>
-                            </Reveal>
+                            </motion.h1>
 
-                            <Reveal direction="up" delay={250} as="p" className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto lg:mx-0 leading-relaxed font-normal">
-                                Empowering students and aspiring engineers with hands-on corporate project training, industry-recognized certificates, and dedicated HR placement assistance across Full Stack, Data Science, UI/UX, and Cloud Engineering.
-                            </Reveal>
+                            <motion.p
+                                initial={{ opacity: 0, y: 16 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={{ duration: 0.65, delay: 0.16, ease: HERO_EASE }}
+                                className="text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed font-normal"
+                            >
+                                Empowering students and aspiring engineers with hands-on corporate project training, industry-recognized credentials, and dedicated HR placement assistance across Full Stack Engineering, AI &amp; Data Science, and Product Design.
+                            </motion.p>
 
-                            {/* Key Value Prop Pills */}
-                            <Reveal direction="up" delay={350} className="flex flex-wrap items-center justify-center lg:justify-start gap-4 pt-2 text-xs font-medium text-slate-300">
-                                <div className="flex items-center gap-1.5">
+                            {/* Structured Institutional Pillars */}
+                            <motion.div
+                                initial={{ opacity: 0, y: 16 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={{ duration: 0.6, delay: 0.24, ease: HERO_EASE }}
+                                className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1"
+                            >
+                                <div className="flex items-center gap-2.5 text-xs font-medium text-slate-200 bg-white/[0.04] hover:bg-white/[0.07] border border-white/10 rounded-lg px-3.5 py-2.5 transition-colors">
                                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                                    <span>Hands-On Capstone Projects</span>
+                                    <span>Live Capstone Projects</span>
                                 </div>
-                                <div className="flex items-center gap-1.5">
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                                <div className="flex items-center gap-2.5 text-xs font-medium text-slate-200 bg-white/[0.04] hover:bg-white/[0.07] border border-white/10 rounded-lg px-3.5 py-2.5 transition-colors">
+                                    <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
                                     <span>100% Placement Guidance</span>
                                 </div>
-                                <div className="flex items-center gap-1.5">
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                                    <span>Faculty &amp; Industry Mentorship</span>
+                                <div className="flex items-center gap-2.5 text-xs font-medium text-slate-200 bg-white/[0.04] hover:bg-white/[0.07] border border-white/10 rounded-lg px-3.5 py-2.5 transition-colors">
+                                    <Users className="w-4 h-4 text-sky-400 shrink-0" />
+                                    <span>1:1 Industry Mentorship</span>
                                 </div>
-                            </Reveal>
+                            </motion.div>
 
                             {/* Action Buttons */}
-                            <Reveal direction="up" delay={450} className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3.5 pt-4">
-                                <button
+                            <motion.div
+                                initial={{ opacity: 0, y: 16 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={{ duration: 0.6, delay: 0.32, ease: HERO_EASE }}
+                                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 pt-2"
+                            >
+                                <motion.button
+                                    whileHover={{ y: -2, scale: 1.01 }}
+                                    whileTap={{ scale: 0.98 }}
                                     onClick={() => handleOpenEnquiry()}
-                                    className="w-full sm:w-auto px-7 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071426] font-extrabold text-xs shadow-lg shadow-amber-500/20 transition flex items-center justify-center gap-2 cursor-pointer"
+                                    className="px-6 py-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#071426] font-bold text-xs sm:text-[13px] shadow-md transition-colors flex items-center justify-center gap-2 cursor-pointer"
                                 >
                                     <span>Book Free Counseling / Admission</span>
                                     <ArrowRight className="w-4 h-4" />
-                                </button>
-                                <a
+                                </motion.button>
+                                <motion.a
+                                    whileHover={{ y: -2 }}
+                                    whileTap={{ scale: 0.98 }}
                                     href="#programs"
-                                    className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-xs border border-white/20 transition flex items-center justify-center gap-2 no-underline"
+                                    className="px-6 py-3.5 rounded-lg bg-white/5 hover:bg-white/10 text-white font-semibold text-xs sm:text-[13px] border border-slate-600 hover:border-slate-400 transition-colors flex items-center justify-center gap-2 no-underline"
                                 >
                                     <BookOpen className="w-4 h-4 text-amber-300" />
-                                    <span>Explore Trending Courses</span>
-                                </a>
-                            </Reveal>
+                                    <span>Explore Academic Programs</span>
+                                </motion.a>
+                            </motion.div>
 
-                            {/* Contact Hotline Quick Bar */}
-                            <Reveal direction="up" delay={550} className="pt-6 border-t border-slate-800/80 flex flex-wrap items-center justify-center lg:justify-start gap-6 text-xs text-slate-400">
+                            {/* Institutional Metadata Footer */}
+                            <motion.div
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                transition={{ duration: 0.7, delay: 0.42, ease: HERO_EASE }}
+                                className="pt-5 border-t border-white/10 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-400"
+                            >
                                 <div className="flex items-center gap-2">
                                     <Phone className="w-3.5 h-3.5 text-amber-400" />
-                                    <span>Admissions: <b className="text-slate-200">+91 81228 11818</b></span>
+                                    <span>Admissions Desk: <strong className="text-slate-200 font-semibold">+91 81228 11818</strong></span>
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <MapPin className="w-3.5 h-3.5 text-amber-400" />
-                                    <span>Campus: Bungalowmedu, Theni, Tamil Nadu</span>
+                                    <span>Bungalowmedu, Theni</span>
                                 </div>
-                            </Reveal>
+                                <div className="flex items-center gap-2">
+                                    <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Classroom &amp; Hybrid Batches</span>
+                                </div>
+                            </motion.div>
                         </div>
 
-                        {/* Hero Interactive Academic Card (Glassmorphism) */}
-                        <div className="lg:col-span-5 relative flex justify-center">
-                            <Reveal direction="right" delay={250} className="relative w-full max-w-md group">
-                                <div className="relative bg-[#071426]/45 backdrop-blur-xl border border-white/25 ring-1 ring-inset ring-white/15 group-hover:border-amber-300/50 rounded-2xl p-6 shadow-[0_20px_50px_rgba(7,20,38,0.45)] space-y-5 transition-all duration-300 group-hover:-translate-y-1">
-                                    <div className="flex items-center justify-between border-b border-white/15 pb-4">
-                                        <div className="flex items-center gap-3">
-                                            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/35 flex items-center justify-center text-amber-300">
-                                                <GraduationCap className="w-5 h-5" />
+                        {/* Right Column: Institutional Campus & Cohort Prospectus Panel (Cursor Parallax Tilt) */}
+                        <motion.div
+                            initial={{ opacity: 0, x: 24, scale: 0.98 }}
+                            animate={{ opacity: 1, x: 0, scale: 1 }}
+                            transition={{ duration: 0.75, delay: 0.18, ease: HERO_EASE }}
+                            className="lg:col-span-5"
+                        >
+                            <ParallaxTiltCard>
+                                <div className="bg-[#0B1D38]/95 backdrop-blur-xs border border-slate-700/80 rounded-xl overflow-hidden shadow-[0_24px_60px_rgba(3,10,22,0.6)]">
+                                    {/* Real Campus Photography Header */}
+                                    <div className="relative h-48 sm:h-52 bg-slate-900 overflow-hidden">
+                                        <img
+                                            src="/campus/classroom.jpg"
+                                            onError={(e) => { e.currentTarget.src = '/campus/workstations.jpg'; }}
+                                            alt="Zhahi Tech Training Classroom & Engineering Lab"
+                                            fetchPriority="high"
+                                            decoding="async"
+                                            className="w-full h-full object-cover"
+                                        />
+                                        <div className="absolute inset-0 bg-gradient-to-t from-[#0B1D38] via-[#0B1D38]/35 to-transparent" />
+                                        <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between gap-2">
+                                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#061122]/90 border border-white/15 text-[11px] font-semibold text-white">
+                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                                2026 Cohort Open
+                                            </span>
+                                            <span className="px-2.5 py-1 rounded-md bg-[#061122]/90 border border-white/15 text-[11px] font-medium text-amber-300">
+                                                Theni Campus
+                                            </span>
+                                        </div>
+                                        <div className="absolute bottom-3 left-4 right-4">
+                                            <p className="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">
+                                                Academic Prospectus
+                                            </p>
+                                            <h2 className="text-base font-bold text-white leading-snug">
+                                                Zhahi Career &amp; Engineering Tracks
+                                            </h2>
+                                        </div>
+                                    </div>
+
+                                    {/* Upcoming Cohort Tracks List */}
+                                    <div className="p-5 space-y-4">
+                                        <div className="space-y-2">
+                                            {[
+                                                { title: 'MERN Stack Web Development with AI', meta: '4 Months • Classroom & Online' },
+                                                { title: 'AI & Machine Learning Engineering', meta: '4 Months • Python & Deep Learning' },
+                                                { title: 'UI & UX Design Masterclass', meta: '2.5 Months • Figma & Design Systems' }
+                                            ].map((track) => (
+                                                <motion.button
+                                                    key={track.title}
+                                                    type="button"
+                                                    whileHover={{ x: 4 }}
+                                                    whileTap={{ scale: 0.99 }}
+                                                    onClick={() => handleOpenEnquiry(track.title)}
+                                                    className="w-full text-left px-3.5 py-2.5 rounded-lg bg-[#081529] hover:bg-[#102647] border border-slate-700/70 hover:border-amber-400/50 transition-colors flex items-center justify-between gap-3 group cursor-pointer"
+                                                >
+                                                    <div className="min-w-0">
+                                                        <p className="text-xs font-semibold text-white group-hover:text-amber-200 transition-colors truncate">
+                                                            {track.title}
+                                                        </p>
+                                                        <p className="text-[11px] text-slate-400 mt-0.5">{track.meta}</p>
+                                                    </div>
+                                                    <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-300 shrink-0 transition-colors" />
+                                                </motion.button>
+                                            ))}
+                                        </div>
+
+                                        {/* Institutional Record Strip */}
+                                        <div className="grid grid-cols-3 divide-x divide-slate-700/80 py-3 bg-[#081529] rounded-lg border border-slate-700/70 text-center">
+                                            <div>
+                                                <p className="text-lg font-bold text-white leading-none">500+</p>
+                                                <p className="text-[10px] text-slate-400 font-medium mt-1 uppercase tracking-wider">Alumni</p>
                                             </div>
                                             <div>
-                                                <h3 className="font-bold text-sm text-white">Zhahi Academic Hub</h3>
-                                                <p className="text-[11px] text-slate-200">2026 Cohort Admissions Open</p>
+                                                <p className="text-lg font-bold text-amber-300 leading-none">95%</p>
+                                                <p className="text-[10px] text-slate-400 font-medium mt-1 uppercase tracking-wider">Placement</p>
+                                            </div>
+                                            <div>
+                                                <p className="text-lg font-bold text-emerald-300 leading-none">45+</p>
+                                                <p className="text-[10px] text-slate-400 font-medium mt-1 uppercase tracking-wider">Partners</p>
                                             </div>
                                         </div>
-                                        <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/25 text-emerald-200 border border-emerald-400/35 backdrop-blur-sm">
-                                            Active
-                                        </span>
+
+                                        <motion.button
+                                            type="button"
+                                            whileHover={{ y: -1 }}
+                                            whileTap={{ scale: 0.98 }}
+                                            onClick={() => handleOpenEnquiry('MERN Stack Web Development with AI')}
+                                            className="w-full py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#071426] font-bold text-xs shadow-sm transition-colors cursor-pointer flex items-center justify-center gap-2"
+                                        >
+                                            <Send className="w-3.5 h-3.5" />
+                                            <span>Apply for Next Cohort</span>
+                                        </motion.button>
                                     </div>
-
-                                    <img
-                                        src="https://zhahi.in/wp-content/uploads/2024/03/Programming-amico.png"
-                                        alt="Programming Education"
-                                        fetchPriority="high"
-                                        decoding="async"
-                                        className="w-full h-48 object-contain my-2 filter drop-shadow-md"
-                                    />
-
-                                    {/* Quick Snapshot Metrics */}
-                                    <div className="grid grid-cols-3 gap-2 p-3 bg-white/10 backdrop-blur-md rounded-xl border border-white/20 text-center">
-                                        <div>
-                                            <p className="text-lg font-extrabold text-white">500+</p>
-                                            <p className="text-[10px] text-slate-200 font-medium">Trained</p>
-                                        </div>
-                                        <div className="border-x border-white/15">
-                                            <p className="text-lg font-extrabold text-amber-300">95%</p>
-                                            <p className="text-[10px] text-slate-200 font-medium">Placement</p>
-                                        </div>
-                                        <div>
-                                            <p className="text-lg font-extrabold text-emerald-300">45+</p>
-                                            <p className="text-[10px] text-slate-200 font-medium">Partners</p>
-                                        </div>
-                                    </div>
-
-                                    <button
-                                        onClick={() => handleOpenEnquiry('MERN Stack Web Development')}
-                                        className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071426] font-extrabold text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
-                                    >
-                                        <Send className="w-3.5 h-3.5" />
-                                        <span>Apply for Next Cohort</span>
-                                    </button>
                                 </div>
-                            </Reveal>
-                        </div>
+                            </ParallaxTiltCard>
+                        </motion.div>
                     </div>
                 </div>
             </section>
@@ -1807,6 +2155,7 @@ const LandingPage = () => {
                 </div>
             </footer>
         </div>
+        </MotionConfig>
     );
 };
 

@@ -1,9 +1,12 @@
 import os
+import logging
 from datetime import date, datetime
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pymongo.database import Database
+from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError, PyMongoError
 
 from app.core.config import settings
 from app.db.database import clean_docs, get_db, get_next_sequence
@@ -42,15 +45,7 @@ app = FastAPI(
 )
 settings.validate_production_settings()
 
-# CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+logger = logging.getLogger(__name__)
 
 # Serve uploaded files
 uploads_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
@@ -66,6 +61,38 @@ async def add_no_cache_headers(request, call_next):
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
     return response
+
+
+# Register CORSMiddleware AFTER http middleware so it is outermost for normal & error responses
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(ServerSelectionTimeoutError)
+@app.exception_handler(ConnectionFailure)
+async def mongodb_connection_exception_handler(request: Request, exc: PyMongoError):
+    logger.error("MongoDB connection error on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Database connection unavailable. Please verify MongoDB Atlas IP Access List and cluster status."
+        },
+    )
+
+
+@app.exception_handler(PyMongoError)
+async def mongodb_general_exception_handler(request: Request, exc: PyMongoError):
+    logger.error("MongoDB error on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "A database error occurred. Please try again."},
+    )
 
 
 # Register all routers
